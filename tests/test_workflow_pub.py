@@ -92,6 +92,42 @@ def test_get_analyses():
     }
     with pytest.raises(AssertionError, match="S1 in two analyses"):
         _get_analyses({"A": [1], "B": [1]})
+    ## other figure ids as strings e.g. of a response letter
+    assert _get_analyses({"A": [1, "R2"], "B": ["R3"]}) == {
+        "1": "A",
+        "S1": "A",
+        "R2": "A",
+        "2": "B",
+        "R3": "B",
+    }
+    with pytest.raises(AssertionError, match="R2 in two analyses"):
+        _get_analyses({"A": ["R2"], "B": ["R2"]})
+
+
+def test_pub_plan_other_figure_ids(tmp_path):
+    ## a response letter's figure: the same files as an SI figure of its analysis
+    from roux.workflow.pub import _pub_plan, read_figs
+
+    figs = {
+        1: {"C": {"script": "a", "plots": ["outputs/v1/c.pdf"]}},
+        "S1": {"script": "s", "plots": ["outputs/v1/s.pdf"]},
+        "R2": {"script": "r", "plots": ["outputs/v1/r.pdf"]},
+    }
+    df = _pub_plan(
+        read_figs(figs, input_path=str(tmp_path), check=False),
+        ana_to_sis={"Analysis A": [1, "R2"]},
+        review_path="results/latest",
+    ).set_index("fig")
+    assert df.loc["R2", "analysis name"] == "Analysis A"
+    assert df.loc["R2", "plot label"] == "FIGR2"
+    for k, d, ext in [
+        ("script", "scripts", "py"),
+        ("config", "configs/analyses", "yaml"),
+        ("data", "data/analyses", "pqt"),
+    ]:
+        assert df.loc["R2", f"{k} path"] == f"{d}/analysis_a/r.{ext}"
+        assert df.loc["S1", f"{k} path"] == f"{d}/analysis_a/s.{ext}"
+    assert df.loc["R2", "review path"] == "results/latest/repo/figs/figR2"
 
 
 def _git(repo, *args):

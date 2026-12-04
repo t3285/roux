@@ -274,7 +274,7 @@ def get_stats_dict(stats) -> dict:
         stats (dict|pd.DataFrame|None): e.g. a dict of a correlation (`roux.viz.scatter`), or a table of tests with a row per comparison (`roux.viz.dist.plot_dists`).
 
     Returns:
-        dict: a dict as is (empty if None); a table: `{<row id>: {<column>: <value>}}`, the row id from its text columns that vary between the rows (cleaned: `_clean_stats_key`; nested in their order, e.g. `{<label>: {<subset1>: {<subset2>: {...}}}}`), the values from the other columns (numbers; constant text columns kept; NaN dropped).
+        dict: a dict as is (empty if None); a table: `{<row id>: {<column>: <value>}}`, the row id from its text columns that vary between the rows (cleaned: `_clean_stats_key`; nested in their order, e.g. `{<label>: {<subset1>: {<subset2>: {...}}}}`), the values from the other columns (numbers; constant text columns kept; NaN dropped). If the text columns do not identify the rows, the row id is from the index, if it is named or not integers (e.g. a crosstab: `{<row category>: {<column category>: <count>}}`).
 
     Examples:
         >>> get_stats_dict(pd.DataFrame({'y': ['a\\n(10)', 'b'], 'subset1': 'x', 'subset2': 'z', 'P': [0.1, 0.2]}))
@@ -312,6 +312,22 @@ def get_stats_dict(stats) -> dict:
         cols_id.append(c)
         if not df.duplicated(subset=cols_id).any():
             break
+    ## not identifiable by the text columns: by the index if it is meaningful, i.e. named or not integers (e.g. the
+    ## categories of a crosstab); an unnamed integer index (e.g. of a subset of rows) is dropped
+    if (
+        len(df) > 1
+        and (not cols_id or df.duplicated(subset=cols_id).any())
+        and (
+            any(n is not None for n in stats.index.names)
+            or not pd.api.types.is_integer_dtype(stats.index)
+        )
+        and not stats.index.duplicated().any()
+    ):
+        names = [
+            n if n is not None else f"index{i}" for i, n in enumerate(stats.index.names)
+        ]
+        df = stats.reset_index(names=names)
+        cols_id = names
 
     def to_value(v):
         if isinstance(v, (np.integer, np.floating, np.bool_)):

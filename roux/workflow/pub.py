@@ -183,17 +183,17 @@ def read_figs(
 
 def _get_analyses(ana_to_sis: dict) -> dict:
     """
-    The analysis of each figure: the i-th analysis has the main figure i and its SI figures.
+    The analysis of each figure: the i-th analysis has the main figure i, its SI figures and its other figures.
 
     Parameters:
-        ana_to_sis (dict): `{analysis name: [SI figure numbers]}`, in the order of the main figures.
+        ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures. A number `n` is the SI figure `S<n>`; a string is the figure id as is (e.g. of a response letter's figure).
 
     Returns:
-        fig_to_ana (dict): `{fig i: analysis name}` e.g. `{'1': 'Analysis A', 'S1': 'Analysis A'}`.
+        fig_to_ana (dict): `{fig i: analysis name}` e.g. `{'1': 'Analysis A', 'S1': 'Analysis A', 'R2': 'Analysis A'}`.
     """
     fig_to_ana = {}
     for i, (name, sis) in enumerate(ana_to_sis.items(), 1):
-        for k in [str(i)] + [f"S{s}" for s in (sis or [])]:
+        for k in [str(i)] + [s if isinstance(s, str) else f"S{s}" for s in (sis or [])]:
             assert k not in fig_to_ana, f"figure {k} in two analyses"
             fig_to_ana[k] = name
     return fig_to_ana
@@ -455,7 +455,7 @@ def to_review(
         review_path (str): the directory of the review files e.g. `results/latest`; by default, of the params file: the directory of its `output_path`.
         figs (dict): the plots of the figures, see `read_figs`.
         tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
-        ana_to_sis (dict): `{analysis name: [SI figure numbers]}`, in the order of the main figures.
+        ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures, see `_get_analyses`.
         cols_desc (dict): `{column: description}` for the source data excel.
         excel (str): the source data excel (a sheet per plot), relative to `review_path`; by default `tables/source_data.xlsx`.
         check (bool): raise if a plot is missing; else warn and skip it (`exists` in `figs.tsv`).
@@ -645,7 +645,7 @@ def to_pub(
         pub_path (str): path to the paper repository, a worktree of the repository on an orphan branch (made by the user: `git worktree add --orphan -b pub <pub_path>`).
         figs (dict): the plots of the figures, see `read_figs`.
         tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
-        ana_to_sis (dict): `{analysis name: [SI figure numbers]}`, in the order of the main figures.
+        ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures, see `_get_analyses`.
         copy (dict): `{source: destination}` files to copy; the destinations are relative to `pub_path`.
         gitignore (list): lines added to the `.gitignore` of the repository, for the paper repository.
         cols_desc (dict): `{column: description}` for the source data excel.
