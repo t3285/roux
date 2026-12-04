@@ -16,6 +16,9 @@ roux --help                               # CLI (needs the `workflow` extra)
 - Most tests are `tests/test_examples.py`: each test executes a notebook in `examples/` with papermill
   (kernel `python3`, outputs to `examples/outputs/`, git-ignored). Run pytest from the repository root.
   A failing test points at a cell of that notebook; the examples double as the documentation.
+  The kernel must exist (`python -m ipykernel install --user --name=python3`, as tox's `commands_pre` does).
+  Importing `test_examples.py` appends `HistoryManager.enabled = False` to the active IPython profile's
+  `ipython_config.py`; tox points `IPYTHONDIR` to a temporary directory, a bare `pytest` does not.
 - `ruff==0.15.10` is pinned in three places that must stay in sync: `[dependency-groups] dev` and
   `[tool.ruff] required-version` in `pyproject.toml`, and `RUFF` in `.github/workflows/format.yaml`.
   Newer versions strip `# noqa` (RUF100) and can delete re-exported imports.
@@ -25,7 +28,8 @@ roux --help                               # CLI (needs the `workflow` extra)
   is manual only. `build.yml` runs only what the changed files need (its `changes` job): `roux/`, `tests/`,
   `examples/`, `pyproject.toml`, `uv.lock`, `tox.ini`, `MANIFEST.in` or `build.yml` -> both jobs;
   `README.md` alone -> the package check (it is the PyPI long description); anything else (e.g. `.claude/`)
-  -> neither. Manual runs (`workflow_dispatch`) run both.
+  -> neither. Manual runs (`workflow_dispatch`) run both. `python-publish.yml` builds and uploads to PyPI on a
+  pushed `v*` tag.
 
 ## Architecture
 
@@ -52,7 +56,12 @@ turns them into CLI scripts:
 - `to_pkg` (`roux/workflow/pkg.py`): a notebooks repository (`notebooks_X/`) -> a package in a git worktree on an orphan branch
   (`scr_X/`), configured by a params file (`to_pkg.cfg`). `to_scrs` does the same conversion into the
   source repository's git-ignored `scr_*/`. They share `_plan` (`_worktree.py`; old name `_pkg_plan`, deprecated) and `_to_scrs` (`scr.py`); keep them shared.
-- Layers: `pkg` -> `_worktree` -> `scr` -> `nb`, `function`. `io.py` keeps the notebook runtime helpers (`set_outputs`,
+- `to_pub` / `to_review` (`roux/workflow/pub.py`): an analysis repository -> a paper repository (worktree on an
+  orphan branch, `_check_pub_worktree` in `_worktree.py`) holding per figure panel its plot scripts, configs and
+  source data. Plots and their stats come from `roux.viz.io.to_plot`, which saves `stats.yaml` next to the plot
+  (the given `stats` merged with the axes' `ax.stats`, set by e.g. `roux.viz.blends`); the stats helpers
+  (`get_stats_dict`, `get_fig_stats`) live in `roux.lib.dict` and are re-exported by `pub`.
+- Layers: `pkg`, `pub` -> `_worktree` -> `scr` -> `nb`, `function`. `io.py` keeps the notebook runtime helpers (`set_outputs`,
   `to_mod`, ...) and re-exports everything that moved out (`from roux.workflow.io import to_pkg` keeps working);
   `tests/test_workflow_backcompat.py` pins the old import paths. Imports between these modules that would form a
   cycle (e.g. `pkg` -> `io.set_outputs`) are local to the functions.
