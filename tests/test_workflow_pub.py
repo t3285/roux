@@ -589,6 +589,75 @@ def test_to_pub_folder(tmp_path, capsys):
     assert "git =" not in pyproject
 
 
+def test_get_lock_pins(tmp_path):
+    from roux.workflow.pub import _get_lock_pins
+
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "numpy"\nversion = "1.26.4"\n'
+        'source = { registry = "https://pypi.org/simple" }\n\n'
+        '[[package]]\nname = "lib"\nversion = "0.1"\nsource = { editable = "../lib" }\n'
+    )
+    assert _get_lock_pins(tmp_path / "uv.lock") == ["numpy==1.26.4"]
+
+
+def test_to_pub_lock(tmp_path, monkeypatch):
+    """`lock`: the analysis repository's .python-version and uv.lock (the local source, then its git url)."""
+    import yaml
+
+    from roux.workflow.pub import to_pub
+
+    monkeypatch.setenv(
+        "UV_OFFLINE", "1"
+    )  ## no package index needed: only a local package
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "pyproject.toml").write_text(
+        '[project]\nname = "lib"\nversion = "0.1"\nrequires-python = ">=3.10"\n'
+    )
+    _git(lib, "init", "-q")
+    _git(lib, "add", "-A")
+    _git(lib, "commit", "-q", "-m", "init")
+    rev = _git_out(lib, "rev-parse", "HEAD").strip()
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "proj"\nversion = "0.1"\nrequires-python = ">=3.10"\ndependencies = [\n    "lib",\n]\n\n'
+        '[tool.uv.sources]\nlib = { path = "../lib", editable = true }\n'
+    )
+    (repo / ".python-version").write_text("3.12\n")
+    subprocess.run(["uv", "lock", "--directory", str(repo)], check=True)
+    cfg = dict(
+        input_path=".",
+        output_path="results/latest.yaml",
+        figs={1: {"A": {"script": "a", "plots": ["outputs/v1/a1.pdf"]}}},
+        ana_to_sis={"Analysis A": []},
+        excel=False,
+        sources={"lib": "https://example.com/lib"},
+        lock=True,
+    )
+    (repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    _save_plot(repo / "outputs/v1/a1.pdf")
+
+    out = repo / "results/latest/repo"
+    ## editable: the lock of the local source
+    to_pub(input_path=str(repo / "to_pub.cfg"), editable="True")
+    assert (out / ".python-version").read_text() == "3.12\n"
+    assert (
+        f'source = {{ editable = "{lib.resolve()}" }}' in (out / "uv.lock").read_text()
+    )
+    ## to publish: the git url at the commit, in the lock and the pyproject.toml
+    to_pub(input_path=str(repo / "to_pub.cfg"))
+    text = (out / "uv.lock").read_text()
+    assert f'source = {{ git = "https://example.com/lib?rev={rev}#{rev}" }}' in text
+    assert f'git = "https://example.com/lib?rev={rev}"' in text
+    assert "editable" not in text and str(lib) not in text
+    assert f'rev = "{rev}"' in (out / "pyproject.toml").read_text()
+
+
 README = """# Title
 
 ## Contents

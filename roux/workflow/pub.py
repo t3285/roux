@@ -476,12 +476,92 @@ def _to_pub_script(p: str, outp: str, src_dir_path: str, inline: list = None) ->
     return outp
 
 
+def _get_source_paths(src: str) -> dict:
+    """The local paths (resolved) of the packages in the `[tool.uv.sources]` of `<src>/pyproject.toml`: `{package: path}`."""
+    table, paths = None, {}
+    for s in (Path(src) / "pyproject.toml").read_text().split("\n"):
+        if s.strip().startswith("["):
+            table = s.strip()
+        elif table == "[tool.uv.sources]":
+            m = re.match(r'\s*([\w.-]+)\s*=\s*\{.*path\s*=\s*"([^"]+)"', s)
+            if m:
+                paths[m.group(1)] = (Path(src) / m.group(2)).resolve()
+    return paths
+
+
+def _get_lock_pins(lock_path: str) -> list:
+    """The exact versions of the packages from a package index in a `uv.lock`: `["<name>==<version>", ...]`."""
+    return sorted(
+        f"{name}=={version}"
+        for name, version in re.findall(
+            r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"\nsource = \{ registry = ',
+            Path(lock_path).read_text(),
+        )
+    )
+
+
+def _to_pub_lock(
+    out: str, src: str, pyproject: str, sources: dict = None, editable=False
+) -> str:
+    """
+    The `uv.lock` of the paper repository: `uv lock` with the sources as the local repositories (editable; the
+    analysis repository's `uv.lock` as the start, so its versions are kept), then, unless `editable`, the entries of
+    the sources rewritten as their git urls at the commits of the local repositories (the `pyproject.toml` that
+    `_to_pub_pyproject` writes).
+
+    Parameters:
+        out (str): the paper repository (with its `pyproject.toml` with the editable sources).
+        src (str): the root of the analysis repository.
+        pyproject (str): the `pyproject.toml` written to `out` at the end.
+        sources (dict): `{package: git url}`, see `_to_pub_pyproject`.
+        editable (bool): the lock with the local repositories (no rewrite).
+
+    Returns:
+        path (str): of the `uv.lock`.
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    from roux.workflow._worktree import _git
+
+    out = Path(out)
+    if (Path(src) / "uv.lock").exists():
+        shutil.copy2(Path(src) / "uv.lock", out / "uv.lock")
+    uv = shutil.which("uv")
+    assert uv, "`uv` not found"
+    res = subprocess.run(
+        [uv, "lock", "--directory", str(out), "--python", sys.executable],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"uv lock failed in {out}:\n{res.stderr}")
+    text = (out / "uv.lock").read_text()
+    if not editable:
+        paths = _get_source_paths(src)
+        for name, url in (sources or {}).items():
+            rev = _git(paths[name], "rev-parse HEAD")
+            q = re.escape(str(paths[name]))
+            text, n = re.subn(
+                rf'source = \{{ editable = "{q}" \}}',
+                f'source = {{ git = "{url}?rev={rev}#{rev}" }}',
+                text,
+            )
+            assert n == 1, f"`{name}`: {n} locked packages from {paths[name]}"
+            text = re.sub(rf'editable = "{q}"', f'git = "{url}?rev={rev}"', text)
+    (out / "uv.lock").write_text(text)
+    (out / "pyproject.toml").write_text(pyproject)
+    return str(out / "uv.lock")
+
+
 def _to_pub_pyproject(
     src: str,
     drop: str = "tool.uv.sources",
     deps_drop: str = None,
     sources: dict = None,
     editable: bool = False,
+    pins: list = None,
 ) -> str:
     """
     The `pyproject.toml` of the paper repository, from that of the analysis repository.
@@ -492,6 +572,7 @@ def _to_pub_pyproject(
         deps_drop (str): packages (comma-separated) not to carry over from the dependencies and the dependency groups (one requirement per line).
         sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, each at the commit (`HEAD`) of its local repository, the `path` of the package in the `[tool.uv.sources]` of the analysis repository.
         editable (bool): the sources as the local repositories (absolute paths, editable), e.g. to test the paper repository where the git urls are not reachable.
+        pins (list): `["<name>==<version>", ...]`, the `[tool.uv] constraint-dependencies` (e.g. the versions of the analysis repository's `uv.lock`, `_get_lock_pins`): any resolution keeps them.
 
     Returns:
         text (str): the `pyproject.toml`.
@@ -500,14 +581,7 @@ def _to_pub_pyproject(
 
     text = (Path(src) / "pyproject.toml").read_text()
     ## the local paths of the sources (before they are dropped)
-    table, paths = None, {}
-    for s in text.split("\n"):
-        if s.strip().startswith("["):
-            table = s.strip()
-        elif table == "[tool.uv.sources]":
-            m = re.match(r'\s*([\w.-]+)\s*=\s*\{.*path\s*=\s*"([^"]+)"', s)
-            if m:
-                paths[m.group(1)] = m.group(2)
+    paths = _get_source_paths(src)
     drop = {f"[{s.strip()}]" for s in (drop or "").split(",") if s.strip()}
     deps = [s.strip() for s in (deps_drop or "").split(",") if s.strip()]
     lines, skip = [], False
@@ -526,7 +600,7 @@ def _to_pub_pyproject(
             assert name in paths, (
                 f"`{name}`: no `path` in the [tool.uv.sources] of {src}/pyproject.toml"
             )
-            local = (Path(src) / paths[name]).resolve()
+            local = paths[name]
             if editable:
                 rows.append(f'{name} = {{ path = "{local}", editable = true }}')
                 continue
@@ -537,6 +611,15 @@ def _to_pub_pyproject(
             rev = _git(local, "rev-parse HEAD")
             rows.append(f'{name} = {{ git = "{url}", rev = "{rev}" }}')
         text += "\n[tool.uv.sources]\n" + "\n".join(rows) + "\n"
+    if pins:
+        assert "\n[tool.uv]\n" not in f"\n{text}", (
+            "a [tool.uv] table: its constraint-dependencies not merged"
+        )
+        text += (
+            "\n[tool.uv]\n## the versions of the analysis repository (its uv.lock)\nconstraint-dependencies = [\n"
+            + "".join(f'    "{s}",\n' for s in pins)
+            + "]\n"
+        )
     return text
 
 
@@ -938,6 +1021,7 @@ def to_pub(
     editable="False",
     git="False",
     review_stats="True",
+    lock="False",
     allow_dirty="False",
     dry_run="False",
     force="False",
@@ -994,6 +1078,7 @@ def to_pub(
         editable (bool): `sources` as the local repositories (absolute paths, editable), to test the paper repository here (not to publish).
         git (bool): the paper repository is a worktree of the repository (checked; the git commands printed).
         review_stats (bool): the review's `stats.yaml` and `stats_fmt.json`, see `to_review`.
+        lock (bool): the environment of the repository: its `.python-version` (if any), the versions of its `uv.lock` as `[tool.uv] constraint-dependencies` (kept by any resolution) and a `uv.lock` (`uv lock` with the local sources from the repository's `uv.lock`; then, unless `editable`, the sources' entries as their git urls), see `_to_pub_lock`. Needs `uv` (and the package index).
         allow_dirty (bool): allow the modified tracked files in the repository.
         dry_run (bool): only list the actions.
         force (bool): remake the outputs that exist.
@@ -1001,9 +1086,9 @@ def to_pub(
     Requirements:
         git>=2.42 (`worktree add --orphan`), with `git`.
     """
-    editable, git, review_stats, allow_dirty, dry_run, force = [
+    editable, git, review_stats, lock, allow_dirty, dry_run, force = [
         read_cli_pm(x)
-        for x in [editable, git, review_stats, allow_dirty, dry_run, force]
+        for x in [editable, git, review_stats, lock, allow_dirty, dry_run, force]
     ]
 
     ## params file
@@ -1017,6 +1102,7 @@ def to_pub(
             for k, v in dict(
                 editable=editable,
                 git=git,
+                lock=lock,
                 allow_dirty=allow_dirty,
                 dry_run=dry_run,
                 force=force,
@@ -1075,8 +1161,10 @@ def to_pub(
             )
         for s, d in (copy or {}).items():
             print("copy", s, "->", d)
-        for s in ["configs/analyses.yaml", "pyproject.toml", ".gitignore"] + (
-            ["README.md"] if readme_path else []
+        for s in (
+            ["configs/analyses.yaml", "pyproject.toml", ".gitignore"]
+            + (["README.md"] if readme_path else [])
+            + ([".python-version", "uv.lock"] if lock else [])
         ):
             print("write", s)
         return
@@ -1135,17 +1223,36 @@ def to_pub(
             put("README.md").write_text(
                 _to_pub_readme(Path(readme_path).read_text(), ana_to_sis)
             )
-        ## pyproject.toml, without the tables of `pyproject_drop` (e.g. the local sources), with `sources`
+        ## pyproject.toml, without the tables of `pyproject_drop` (e.g. the local sources), with `sources`; with
+        ## `lock`, the analysis repository's environment: its `.python-version`, its versions (the pins of its
+        ## `uv.lock` as constraints) and the `uv.lock`
         if (src / "pyproject.toml").exists():
-            put("pyproject.toml").write_text(
-                _to_pub_pyproject(
+            kws_pyproject = dict(
+                drop=pyproject_drop, deps_drop=deps_drop, sources=sources
+            )
+            if lock:
+                assert (src / "uv.lock").exists(), f"no uv.lock in {src}"
+                kws_pyproject["pins"] = _get_lock_pins(src / "uv.lock")
+                if (src / ".python-version").exists():
+                    shutil.copy2(src / ".python-version", put(".python-version"))
+                ## locked with the local sources, then the git ones (unless `editable`)
+                put("pyproject.toml").write_text(
+                    _to_pub_pyproject(src, editable=True, **kws_pyproject)
+                )
+                put("uv.lock")
+                _to_pub_lock(
+                    tmp,
                     src,
-                    drop=pyproject_drop,
-                    deps_drop=deps_drop,
+                    pyproject=_to_pub_pyproject(
+                        src, editable=editable, **kws_pyproject
+                    ),
                     sources=sources,
                     editable=editable,
                 )
-            )
+            else:
+                put("pyproject.toml").write_text(
+                    _to_pub_pyproject(src, editable=editable, **kws_pyproject)
+                )
         ## .gitignore: of the repository + `gitignore` (the later lines win e.g. `!scripts/`)
         put(".gitignore").write_text(
             (
