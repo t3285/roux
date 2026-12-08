@@ -409,7 +409,7 @@ def test_to_pub(tmp_path, caplog, capsys):
     review = repo / "results/latest"
     files = {str(p.relative_to(review)) for p in review.rglob("*") if p.is_file()}
     assert {
-        "plots/figs.tsv",
+        "plots.tsv",
         "plots/fig1A1.pdf",
         "plots/fig1A2.pdf",
         "plots/stats.yaml",
@@ -630,7 +630,7 @@ def test_to_review(tmp_path, monkeypatch):
     assert df["plot label"].tolist() == ["FIG1"]
     review = repo / "results/latest"
     assert {
-        "plots/figs.tsv",
+        "plots.tsv",
         "plots/fig1.pdf",
         "plots/fig1.png",
         "plots/stats.yaml",
@@ -703,7 +703,7 @@ def test_to_review_missing(tmp_path, monkeypatch, caplog):
     review = repo / "results/test"
     assert (review / "plots/fig1A/data.pqt").exists()
     assert not (review / "plots/fig1B").exists()
-    assert read_table(str(review / "plots/figs.tsv"))["exists"].tolist() == [
+    assert read_table(str(review / "plots.tsv"))["exists"].tolist() == [
         True,
         False,
     ]
@@ -743,7 +743,7 @@ def test_review_stale(tmp_path, monkeypatch):
     assert get_review_stale("results/latest", figs) == {}
     check_review("results/latest", figs)
 
-    ## a changed source, and a copy of a plot no longer in figs (figs.tsv: not a copy)
+    ## a changed source, and a copy of a plot no longer in figs (plots.tsv: not a copy)
     to_dict({"n": 4}, str(repo / "outputs/v1/a1/stats.yaml"))
     (repo / "results/latest/plots/fig9.pdf").write_text("")
     assert get_review_stale("results/latest", figs) == {
@@ -762,7 +762,7 @@ def test_review_stale(tmp_path, monkeypatch):
     with tarfile.open(bak) as tar:
         names = tar.getnames()
     assert "plots/fig9.pdf" in names and "plots/fig1/stats.yaml" in names
-    assert "plots/figs.tsv" not in names
+    assert "plots.tsv" not in names
 
 
 def _git_out(repo, *args):

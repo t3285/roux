@@ -554,7 +554,7 @@ def get_review_stale(
         input_path (str): the root of the repository; the plot paths are relative to it.
 
     Returns:
-        stale (dict): `{id: [what differs]}` (the ids of `figs.tsv` e.g. `1C1`).
+        stale (dict): `{id: [what differs]}` (the ids of `plots.tsv` e.g. `1C1`).
     """
     import matplotlib.image as mpimg
     import numpy as np
@@ -596,7 +596,7 @@ def to_review_archive(review_path: str, ids: list) -> Path:
 
     Parameters:
         review_path (str): the directory of the review files e.g. `results/latest`.
-        ids (list): the ids of the plots (of `figs.tsv` e.g. `1C1`).
+        ids (list): the ids of the plots (of `plots.tsv` e.g. `1C1`).
 
     Returns:
         path (Path): of the archive.
@@ -672,9 +672,9 @@ def to_review(
 
     In `<review_path>/plots/` (flat, as `roux.viz.io.to_plot` saves a plot): `fig<id>.pdf` (an error if the plot's
     pdf is missing) and `fig<id>.png` (if the plot has one; else a warning) next to `fig<id>/` (data, config, cleaned
-    plot script and stats of each plot), `figs.tsv`, `stats.yaml` (`<fig>:<key>`) and `stats_fmt.json`
-    (`{{<fig>:<key>}}`: the formatted numbers; these two only with `review_stats`); in `review_path`, the source
-    data excel.
+    plot script and stats of each plot), `stats.yaml` (`<fig>:<key>`) and `stats_fmt.json` (`{{<fig>:<key>}}`: the
+    formatted numbers; these two only with `review_stats`); in `review_path`, `plots.tsv` (the index of the plots)
+    and the source data excel.
 
     Usage:
         From the root of the repository.
@@ -693,7 +693,7 @@ def to_review(
         ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures, see `_get_analyses`.
         cols_desc (dict): `{column: description}` for the source data excel.
         excel (str): the source data excel (a sheet per plot), relative to `review_path`; by default `tables/source_data.xlsx`.
-        check (bool): raise if a plot is missing; else warn and skip it (`exists` in `figs.tsv`).
+        check (bool): raise if a plot is missing; else warn and skip it (`exists` in `plots.tsv`).
         force (bool): remake the outputs that exist.
         force_stats (bool): remake the stats (each plot replotted: `stats.yaml`, and `stats.yaml`/`stats_fmt.json` of the review), the other outputs that exist kept.
         review_stats (bool): write the review's `stats.yaml` and `stats_fmt.json` (the stats of all the plots, flat); else only those of each plot (`plots/fig<id>/stats.yaml`).
@@ -775,7 +775,7 @@ def to_review(
 
     review = Path(review_path)
     (review / "plots").mkdir(parents=True, exist_ok=True)
-    to_table(df, str(review / "plots/figs.tsv"))
+    to_table(df, str(review / "plots.tsv"))
     ## the missing plots (`check=False`): warned by `read_figs`
     df = df.loc[df["exists"], :]
     stats = {}
@@ -874,8 +874,8 @@ def to_pub(
     worktree of the same repository (orphan branch, made by the user).
 
     The review files (in the directory of `output_path`), see `to_review`: in `plots/`, `fig<id>.pdf` (and `.png`)
-    next to `fig<id>/` (data, config, cleaned plot script and stats of each plot), `figs.tsv`, `stats.yaml`
-    (`<fig>:<key>`), `stats_fmt.json` (`{{<fig>:<key>}}`: the formatted numbers); the source data excel.
+    next to `fig<id>/` (data, config, cleaned plot script and stats of each plot), `stats.yaml` (`<fig>:<key>`),
+    `stats_fmt.json` (`{{<fig>:<key>}}`: the formatted numbers); `plots.tsv` (the index) and the source data excel.
 
     Per analysis, the paper repository holds the scripts (`scripts/<analysis>/<script>.py`), their configs
     (`configs/analyses/<analysis>/<script>.yaml`) and the source data (`data/analyses/<analysis>/<script>.pqt`)
