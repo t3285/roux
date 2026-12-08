@@ -174,27 +174,9 @@ def analysis_repo(tmp_path):
     return repo
 
 
-def test_to_pub_needs_the_worktree(analysis_repo, capsys):
-    from roux.workflow.pub import to_pub
-
-    with pytest.raises(ValueError, match="to be made by the user"):
-        to_pub(input_path=str(analysis_repo / "to_pub.cfg"), dry_run="True", git="True")
-    assert "worktree add --orphan -b pub" in capsys.readouterr().out
-
-
 def test_to_pub_dry_run(analysis_repo, tmp_path, capsys):
     from roux.workflow.pub import to_pub
 
-    _git(
-        analysis_repo,
-        "worktree",
-        "add",
-        "-q",
-        "--orphan",
-        "-b",
-        "pub",
-        str(tmp_path / "proj-pub"),
-    )
     ## the paths of the params file are relative to its directory, not to the current one
     assert to_pub(input_path=str(analysis_repo / "to_pub.cfg"), dry_run="True") is None
     lines = capsys.readouterr().out.splitlines()
@@ -208,12 +190,13 @@ def test_to_pub_dry_run(analysis_repo, tmp_path, capsys):
         f"panel FIGS2 plot2 {root}/outputs/v2/s2 -> scripts/analysis_a/s_2.py configs/analyses/analysis_a/s_2.yaml data/analyses/analysis_a/s_2.pqt",
         f"copy {root}/README.md -> README.md",
         "write configs/analyses.yaml",
+        "write scripts/run.py",
         "write pyproject.toml",
         "write .gitignore",
     ]
     ## nothing written
     assert not (analysis_repo / "results").exists()
-    assert sorted(p.name for p in (tmp_path / "proj-pub").iterdir()) == [".git"]
+    assert not (tmp_path / "proj-pub").exists()
 
 
 def test_to_pub_figure_without_analysis(analysis_repo, tmp_path):
@@ -221,16 +204,6 @@ def test_to_pub_figure_without_analysis(analysis_repo, tmp_path):
 
     from roux.workflow.pub import to_pub
 
-    _git(
-        analysis_repo,
-        "worktree",
-        "add",
-        "-q",
-        "--orphan",
-        "-b",
-        "pub",
-        str(tmp_path / "proj-pub"),
-    )
     cfg = yaml.safe_load((analysis_repo / "to_pub.cfg").read_text())
     cfg["ana_to_sis"] = {"Analysis A": []}
     (analysis_repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg))
@@ -365,7 +338,7 @@ def test_get_package_files(tmp_path):
     assert _get_package_files([tmp_path / "plot.py"], tmp_path, []) == []
 
 
-def test_to_pub(tmp_path, caplog, capsys):
+def test_to_pub(tmp_path, caplog):
     """A full run: the review files, then the paper repository; a rerun lists the stale files."""
     import json
 
@@ -393,14 +366,12 @@ def test_to_pub(tmp_path, caplog, capsys):
         copy={"README.md": "README.md"},
         gitignore=["!scripts/"],
         cols_desc={"x": "the x values", "z": "not a column"},
-        git=True,
     )
     (repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg, sort_keys=False))
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "init")
     out = tmp_path / "proj-pub"
-    _git(repo, "worktree", "add", "-q", "--orphan", "-b", "pub", str(out))
     for name in ["a1", "a2"]:
         _save_plot(repo / f"outputs/v1/{name}.pdf")
 
@@ -439,12 +410,11 @@ def test_to_pub(tmp_path, caplog, capsys):
         "pyproject.toml",
         "scripts/analysis_a/a_1.py",
         "scripts/analysis_a/a_2.py",
+        "scripts/run.py",
         ".gitignore",
     ]
     assert sorted(
-        p.relative_to(out).as_posix()
-        for p in out.rglob("*")
-        if p.is_file() and ".git" != p.name
+        p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()
     ) == sorted(pub_files)
     assert read_dict(str(out / "configs/analyses.yaml")) == {
         "analysis_a": ["a_1", "a_2"]
@@ -456,22 +426,19 @@ def test_to_pub(tmp_path, caplog, capsys):
     assert "[project]" in pyproject and "[tool.ruff]" in pyproject
     assert (out / ".gitignore").read_text().startswith("outputs/\nresults/\nscripts\n")
     assert (out / ".gitignore").read_text().endswith("\n!scripts/\n")
-    ## the commit: printed, not run
-    printed = capsys.readouterr().out
-    assert "add -A" in printed and "commit -m" in printed
-    assert _git_out(out, "status", "--porcelain") != ""
-    assert (
-        subprocess.run(
-            ["git", "-C", str(out), "rev-parse", "--verify", "-q", "HEAD"]
-        ).returncode
-        == 1
-    )
+    ## the runner: roux's, replots the panels
+    from roux.workflow import pub_run
+
+    assert (out / "scripts/run.py").read_bytes() == Path(pub_run.__file__).read_bytes()
+    assert pub_run.proc(repo_dir_path=str(out)) == [
+        f"{out}/outputs/analysis_a/a_{i}.pdf" for i in [1, 2]
+    ]
     ## no temporary directory left
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
     ## the marker
     marker = read_dict(str(repo / "results/latest.yaml"))
     assert sorted(marker["files"]) == sorted(pub_files)
-    assert marker["pub"]["branch"] == "pub"
+    assert marker["pub"] == {"path": str(out), "editable": False}
 
     ## rerun: the panels are not remade, the hand-made and stale files are kept (listed)
     (out / "NOTES.md").write_text("by hand\n")
@@ -548,7 +515,7 @@ def test_to_pub_folder(tmp_path, capsys):
     assert "other" not in pyproject and "../lib" not in pyproject
     assert f'lib = {{ git = "https://example.com/lib", rev = "{rev}" }}' in pyproject
     marker = read_dict(str(repo / "results/latest.yaml"))
-    assert marker["pub"] == {"path": str(out), "branch": None, "editable": False}
+    assert marker["pub"] == {"path": str(out), "editable": False}
 
     ## editable: the local repository, for a test here; a rerun moves in only the changed files
     files = marker["files"]

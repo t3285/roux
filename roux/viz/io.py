@@ -651,6 +651,90 @@ def read_plot(p: str, safe: bool = False, test: bool = False, **kws_plot) -> plt
         return plot_image(p, **kws_plot)
 
 
+def check_same_png(fig, png_path: Path, tol: float = 0.01) -> str:
+    """The replotted figure vs its saved png (as `to_plot` saves it: dpi 500, tight).
+
+    Parameters:
+        fig: the figure.
+        png_path (Path): the saved png.
+        tol (float): the mean absolute difference of the pixels (on 0-1) allowed.
+
+    Returns:
+        str: '' if the same, else what differs.
+    """
+    import tempfile
+
+    import matplotlib.image as mpimg
+
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "replot.png"
+        fig.savefig(p, dpi=500, bbox_inches="tight")
+        a, b = mpimg.imread(png_path), mpimg.imread(p)
+    if a.shape != b.shape:
+        return f"size {a.shape[:2]} -> {b.shape[:2]}"
+    diff = float(np.abs(a[..., :3] - b[..., :3]).mean())
+    return "" if diff <= tol else f"mean pixel difference {diff:.4f}"
+
+
+def to_saved_stats(
+    plot_path: Path, check_png: bool = True, replot: bool = False, cwd: str = None
+) -> dict:
+    """A saved plot (`<plot>/plot.py` + its data) re-saved with its stats, without changing anything else: replotted
+    (`read_plot`), its `ax.stats` (`roux.lib.dict.get_fig_stats`, flat keys) written to `<plot>/stats.yaml`.
+
+    The check before writing: the previous stats, if any, unchanged (those the replot doesn't make kept); else the
+    replot the same as the saved png (`check_same_png`). A difference: an error (the step reruns instead).
+
+    Parameters:
+        plot_path (Path): the plot's folder (`<plot>/`, next to `<plot>.png`).
+        check_png (bool): compare the replot with the saved png (if no previous stats); `False` only when compared by
+            hand (e.g. a layout difference only, the same values).
+        replot (bool): also the png and pdf rewritten from the replot (as `to_plot`: dpi 500, tight), e.g. for a change
+            of the plot's shared code; no png check.
+        cwd (str): the folder to replot from, e.g. the one the plot was saved from, so that the relative paths in its
+            config (e.g. `../data/...`) resolve; None: the current one.
+
+    Returns:
+        dict: the stats written.
+    """
+    import os
+
+    from roux.lib.dict import flatten_dict, get_fig_stats
+
+    plot_path = Path(plot_path).resolve()
+    cwd_prev = os.getcwd()
+    if cwd is not None:
+        os.chdir(cwd)
+    try:
+        ax = read_plot(str(plot_path))
+    finally:
+        os.chdir(cwd_prev)
+    stats = flatten_dict(get_fig_stats(ax))
+    p = plot_path / "stats.yaml"
+    prev = (read_dict(str(p)) or {}) if p.exists() else {}
+    if prev:
+        diff = sorted(k for k, v in prev.items() if k in stats and stats[k] != v)
+        if diff:
+            raise ValueError(
+                f"{plot_path}: the stats differ from the saved ones: {diff}"
+            )
+        stats = {**prev, **stats}
+    elif check_png and not replot:
+        diff = check_same_png(ax.figure, plot_path.with_suffix(".png"))
+        if diff:
+            raise ValueError(
+                f"{plot_path}: the replot differs from the saved png: {diff}"
+            )
+    if replot:
+        for fmt in ["png", "pdf"]:
+            ax.figure.savefig(
+                plot_path.with_suffix(f".{fmt}"), dpi=500, bbox_inches="tight"
+            )
+    plt.close(ax.figure)
+    to_dict(stats, str(p))
+    return stats
+
+
 ## files
 def label_pdf(
     p,

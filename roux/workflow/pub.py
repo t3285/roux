@@ -1,5 +1,5 @@
 """
-Analysis repository to a paper repository (`to_pub`: a plain folder, or a worktree on an orphan branch).
+Analysis repository to a paper repository (`to_pub`: a plain folder).
 
 The paper repository holds, per analysis, the scripts, configs and source data of the figure panels.
 """
@@ -951,7 +951,6 @@ def to_pub(
     pyproject_drop="tool.uv.sources",
     sources=None,
     editable="False",
-    git="False",
     review_stats="True",
     lock="False",
     allow_dirty="False",
@@ -959,8 +958,7 @@ def to_pub(
     force="False",
 ):
     """
-    Analysis repository to a paper repository: a plain folder (by default `<review dir>/repo`), or with `git` a
-    worktree of the same repository (orphan branch, made by the user).
+    Analysis repository to a paper repository: a plain folder (by default `<review dir>/repo`).
 
     The review files (in the directory of `output_path`), see `to_review`: in `plots/`, `fig<id>.pdf` (and `.png`)
     next to `fig<id>/` (data, config, cleaned plot script and stats of each plot), `stats.yaml` (`<fig>:<key>`),
@@ -969,8 +967,8 @@ def to_pub(
     Per analysis, the paper repository holds the scripts (`scripts/<analysis>/<script>.py`), their configs
     (`configs/analyses/<analysis>/<script>.yaml`) and the source data (`data/analyses/<analysis>/<script>.pqt`)
     of the figure panels, and `configs/analyses.yaml` (`{analysis label: [script names]}`, the labels as the folder
-    names e.g. `analysis_a`). With `git`, nothing is
-    committed: the git commands are printed.
+    names e.g. `analysis_a`); `scripts/run.py` replots them (`roux/workflow/pub_run.py`). The files are moved in
+    only if changed.
 
     Usage:
         On command line, from the root of the repository.
@@ -993,7 +991,7 @@ def to_pub(
     Parameters:
         input_path (str): path to the repository; or to the params file, if `output_path` is not provided.
         output_path (str): path to the marker, `<dir>.yaml`; `<dir>/` holds the review files.
-        pub_path (str): path to the paper repository; by default `<dir>/repo` (`<dir>`: of `output_path`). With `git`, a worktree of the repository on an orphan branch (made by the user: `git worktree add --orphan -b pub <pub_path>`).
+        pub_path (str): path to the paper repository; by default `<dir>/repo` (`<dir>`: of `output_path`).
         figs (dict): the plots of the figures, see `read_figs`.
         tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
         ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures, see `_get_analyses`.
@@ -1006,19 +1004,15 @@ def to_pub(
         pyproject_drop (str): tables (comma-separated) of `pyproject.toml` not to carry over.
         sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, at the commits of the local repositories (the `path` of each in the repository's `[tool.uv.sources]`), see `_to_pub_pyproject`.
         editable (bool): `sources` as the local repositories (absolute paths, editable), to test the paper repository here (not to publish).
-        git (bool): the paper repository is a worktree of the repository (checked; the git commands printed).
         review_stats (bool): the review's `stats.yaml` and `stats_fmt.json`, see `to_review`.
         lock (bool): the environment of the repository: its `.python-version` (if any), the versions of its `uv.lock` as `[tool.uv] constraint-dependencies` (kept by any resolution) and a `uv.lock` (`uv lock` with the local sources from the repository's `uv.lock`; then, unless `editable`, the sources' entries as their git urls), see `_to_pub_lock`. Needs `uv` (and the package index).
         allow_dirty (bool): allow the modified tracked files in the repository.
         dry_run (bool): only list the actions.
         force (bool): remake the outputs that exist.
-
-    Requirements:
-        git>=2.42 (`worktree add --orphan`), with `git`.
     """
-    editable, git, review_stats, lock, allow_dirty, dry_run, force = [
+    editable, review_stats, lock, allow_dirty, dry_run, force = [
         read_cli_pm(x)
-        for x in [editable, git, review_stats, lock, allow_dirty, dry_run, force]
+        for x in [editable, review_stats, lock, allow_dirty, dry_run, force]
     ]
 
     ## params file
@@ -1031,7 +1025,6 @@ def to_pub(
             k: v
             for k, v in dict(
                 editable=editable,
-                git=git,
                 lock=lock,
                 allow_dirty=allow_dirty,
                 dry_run=dry_run,
@@ -1050,25 +1043,23 @@ def to_pub(
     assert not (readme_path and "README.md" in (copy or {}).values()), (
         "README.md: from `readme_path` or `copy`, not both"
     )
+    assert "scripts/run.py" not in (copy or {}).values(), (
+        "scripts/run.py: written by to_pub (roux/workflow/pub_run.py), not from `copy`"
+    )
     review_path = Path(output_path).with_suffix("").as_posix()
     if pub_path is None:
-        assert not git, "`pub_path` is required with `git`"
         pub_path = f"{review_path}/repo"
     src, out = Path(input_path), Path(pub_path)
 
     ## checks
-    dev_branch, dev_sha, pub_branch = None, None, None
+    dev_branch, dev_sha = None, None
     if (src / ".git").exists():
         dirty = _git(src, "status --porcelain --untracked-files=no")
         if dirty and not allow_dirty:
             raise ValueError(f"{src} has uncommitted changes (allow_dirty):\n{dirty}")
         dev_branch = _git(src, "rev-parse --abbrev-ref HEAD")
         dev_sha = _git(src, "rev-parse --short HEAD") + ("+" if dirty else "")
-    else:
-        assert not git, f"not a repository: {src}"
-    if git:
-        dev_branch, dev_sha, pub_branch = _check_pub_worktree(src, out, create=False)
-    logging.info(f"{src} [{dev_branch} @ {dev_sha}] -> {out} [{pub_branch}]")
+    logging.info(f"{src} [{dev_branch} @ {dev_sha}] -> {out}")
 
     if dry_run:
         ## plan
@@ -1096,7 +1087,7 @@ def to_pub(
         for s, d in (copy or {}).items():
             print("copy", s, "->", d)
         for s in (
-            ["configs/analyses.yaml", "pyproject.toml", ".gitignore"]
+            ["configs/analyses.yaml", "scripts/run.py", "pyproject.toml", ".gitignore"]
             + (["README.md"] if readme_path else [])
             + ([".python-version", "uv.lock"] if lock else [])
         ):
@@ -1152,6 +1143,8 @@ def to_pub(
             .to_dict(),
             str(put("configs/analyses.yaml")),
         )
+        ## the runner: replots the panels (`python scripts/run.py`)
+        shutil.copy2(Path(__file__).parent / "pub_run.py", put("scripts/run.py"))
         for s, d in (copy or {}).items():
             shutil.copy2(s, put(d))
         if readme_path:
@@ -1222,15 +1215,6 @@ def to_pub(
     if stale:
         logging.warning(f"in {out} but not generated (stale?): {stale}")
 
-    ## the commit: by the user
-    if git:
-        import shlex
-
-        msg = shlex.quote(f"+ from {dev_branch} @ {dev_sha}")
-        q = shlex.quote(str(out.resolve()))
-        print(
-            f"## to commit the paper repository:\ngit -C {q} add -A\ngit -C {q} commit -m {msg}"
-        )
     if editable and sources:
         logging.warning(
             f"{out}: the local sources (editable), to test it, not to publish"
@@ -1240,7 +1224,7 @@ def to_pub(
     to_dict(
         dict(
             source=dict(branch=dev_branch, sha=dev_sha, tag=tag),
-            pub=dict(path=str(out), branch=pub_branch, editable=editable),
+            pub=dict(path=str(out), editable=editable),
             files=files,
         ),
         output_path,
