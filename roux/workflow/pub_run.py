@@ -16,10 +16,6 @@ logging = Logger()
 
 ## the repository root (the folder of `scripts/`)
 REPO_DIR_PATH = Path(__file__).resolve().parents[1].as_posix()
-## the scripts import the repository's helper package (`modules/`, copied from the source): from any working folder
-import sys  # noqa: E402
-
-sys.path.insert(0, REPO_DIR_PATH)
 
 
 def to_label(s: str) -> str:
@@ -41,6 +37,13 @@ def proc_part(
         logging.info("use force=True to overwite.")
         return
     _time_start = logging.processing(f"{analysis_name}/{part_name}", time=True)
+
+    ## the scripts import the repository's helper package (`modules/`, copied from the source): from any working
+    ## folder; set here, not at import (importing this module from roux has no side effect)
+    import sys
+
+    if repo_dir_path not in sys.path:
+        sys.path.insert(0, repo_dir_path)
 
     from roux.workflow.function import import_from_file
 

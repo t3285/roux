@@ -433,6 +433,10 @@ def test_to_pub(tmp_path, caplog):
     assert pub_run.proc(repo_dir_path=str(out)) == [
         f"{out}/outputs/analysis_a/a_{i}.pdf" for i in [1, 2]
     ]
+    import sys
+
+    assert str(out) in sys.path  ## for the copied packages
+    sys.path.remove(str(out))
     ## no temporary directory left
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
     ## the marker
@@ -864,3 +868,15 @@ def test_format_number():
         "2e6",
         "0.5",
     ]
+
+
+def test_pub_run_import(tmp_path):
+    """Importing the runner from roux leaves `sys.path` as is; it is set when a panel is replotted."""
+    import importlib
+    import sys
+
+    from roux.workflow import pub_run
+
+    before = list(sys.path)
+    importlib.reload(pub_run)
+    assert sys.path == before
