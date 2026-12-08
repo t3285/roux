@@ -127,7 +127,7 @@ def test_pub_plan_other_figure_ids(tmp_path):
     ]:
         assert df.loc["R2", f"{k} path"] == f"{d}/analysis_a/r.{ext}"
         assert df.loc["S1", f"{k} path"] == f"{d}/analysis_a/s.{ext}"
-    assert df.loc["R2", "review path"] == "results/latest/repo/figs/figR2"
+    assert df.loc["R2", "review path"] == "results/latest/plots/figR2"
 
 
 def _git(repo, *args):
@@ -408,20 +408,20 @@ def test_to_pub(tmp_path, caplog, capsys):
     review = repo / "results/latest"
     files = {str(p.relative_to(review)) for p in review.rglob("*") if p.is_file()}
     assert {
-        "figs.tsv",
-        "figs/fig1A1.pdf",
-        "figs/fig1A2.pdf",
-        "stats.yaml",
-        "stats_fmt.json",
+        "plots/figs.tsv",
+        "plots/fig1A1.pdf",
+        "plots/fig1A2.pdf",
+        "plots/stats.yaml",
+        "plots/stats_fmt.json",
         "tables/source_data.xlsx",
         *[
-            f"repo/figs/fig1A{i}/{f}"
+            f"plots/fig1A{i}/{f}"
             for i in [1, 2]
             for f in ["config.yaml", "data.pqt", "plot.py", "stats.yaml"]
         ],
     } <= files
-    assert read_dict(str(review / "stats.yaml")) == {"1A1:n": 3, "1A2:n": 3}
-    assert json.loads((review / "stats_fmt.json").read_text()) == {
+    assert read_dict(str(review / "plots/stats.yaml")) == {"1A1:n": 3, "1A2:n": 3}
+    assert json.loads((review / "plots/stats_fmt.json").read_text()) == {
         "{{1A1:n}}": "3",
         "{{1A2:n}}": "3",
     }
@@ -505,25 +505,25 @@ def test_to_review(tmp_path, monkeypatch):
     assert df["plot label"].tolist() == ["FIG1"]
     review = repo / "results/latest"
     assert {
-        "figs.tsv",
-        "figs/fig1.pdf",
-        "figs/fig1.png",
-        "stats.yaml",
+        "plots/figs.tsv",
+        "plots/fig1.pdf",
+        "plots/fig1.png",
+        "plots/stats.yaml",
         "tables/source_data.xlsx",
-        "repo/figs/fig1/data.pqt",
+        "plots/fig1/data.pqt",
     } <= {str(p.relative_to(review)) for p in review.rglob("*") if p.is_file()}
-    assert read_dict(str(review / "stats.yaml")) == {"1:n": 3}
+    assert read_dict(str(review / "plots/stats.yaml")) == {"1:n": 3}
     assert (
         not (tmp_path / "proj-pub").exists()
         and not (repo / "results/latest.yaml").exists()
     )
     ## without the review-level stats: only those of each plot
-    (review / "stats.yaml").unlink()
-    (review / "stats_fmt.json").unlink()
+    (review / "plots/stats.yaml").unlink()
+    (review / "plots/stats_fmt.json").unlink()
     to_review("to_pub.cfg", review_stats=False)
-    assert not (review / "stats.yaml").exists()
-    assert not (review / "stats_fmt.json").exists()
-    assert read_dict(str(review / "repo/figs/fig1/stats.yaml")) == {"n": 3}
+    assert not (review / "plots/stats.yaml").exists()
+    assert not (review / "plots/stats_fmt.json").exists()
+    assert read_dict(str(review / "plots/fig1/stats.yaml")) == {"n": 3}
 
 
 def test_to_panel_saved_stats(tmp_path):
@@ -576,13 +576,16 @@ def test_to_review_missing(tmp_path, monkeypatch, caplog):
     assert df["plot label"].tolist() == ["FIG1A"]
     assert "not found: 1B" in caplog.text
     review = repo / "results/test"
-    assert (review / "repo/figs/fig1A/data.pqt").exists()
-    assert not (review / "repo/figs/fig1B").exists()
-    assert read_table(str(review / "figs.tsv"))["exists"].tolist() == [True, False]
+    assert (review / "plots/fig1A/data.pqt").exists()
+    assert not (review / "plots/fig1B").exists()
+    assert read_table(str(review / "plots/figs.tsv"))["exists"].tolist() == [
+        True,
+        False,
+    ]
     assert not (repo / "results/latest").exists()
     ## the png (secondary): missing -> a warning; the pdf (primary): missing -> an error
-    assert (review / "figs/fig1A.pdf").exists() and not (
-        review / "figs/fig1A.png"
+    assert (review / "plots/fig1A.pdf").exists() and not (
+        review / "plots/fig1A.png"
     ).exists()
     assert "png not copied" in caplog.text
     ## a plot given by its png, without a pdf
@@ -595,6 +598,46 @@ def test_to_review_missing(tmp_path, monkeypatch, caplog):
             review_path="results/test2",
             figs={1: {"A": {"script": "a", "plots": ["outputs/v1/a.png"]}}},
         )
+
+
+def test_review_stale(tmp_path, monkeypatch):
+    """The review copies that differ from their sources: listed, checked, archived and remade (`archive`)."""
+    import tarfile
+
+    from roux.lib.io import read_dict, to_dict
+    from roux.workflow.pub import check_review, get_review_stale, to_review
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    figs = {1: {"A": {"script": "a", "plots": ["outputs/v1/a1.pdf"]}}}
+    _save_plot(repo / "outputs/v1/a1.pdf")
+    to_dict({"n": 3}, str(repo / "outputs/v1/a1/stats.yaml"))
+    monkeypatch.chdir(repo)
+    kws = dict(input_path=".", review_path="results/latest", figs=figs)
+    to_review(**kws, ana_to_sis={"Analysis A": []}, excel=False)
+    assert get_review_stale("results/latest", figs) == {}
+    check_review("results/latest", figs)
+
+    ## a changed source, and a copy of a plot no longer in figs (figs.tsv: not a copy)
+    to_dict({"n": 4}, str(repo / "outputs/v1/a1/stats.yaml"))
+    (repo / "results/latest/plots/fig9.pdf").write_text("")
+    assert get_review_stale("results/latest", figs) == {
+        "1": ["stats"],
+        "9": ["not in figs"],
+    }
+    with pytest.raises(ValueError, match=r"1 \(stats\)"):
+        check_review("results/latest", figs)
+    check_review("results/latest", figs, ids=[2])
+
+    ## archived and remade
+    to_review(**kws, ana_to_sis={"Analysis A": []}, excel=False, archive=True)
+    assert get_review_stale("results/latest", figs) == {}
+    assert read_dict("results/latest/plots/fig1/stats.yaml") == {"n": 4}
+    (bak,) = (repo / "results/latest/.bak").glob("plots_*.tar.gz")
+    with tarfile.open(bak) as tar:
+        names = tar.getnames()
+    assert "plots/fig9.pdf" in names and "plots/fig1/stats.yaml" in names
+    assert "plots/figs.tsv" not in names
 
 
 def _git_out(repo, *args):

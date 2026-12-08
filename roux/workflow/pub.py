@@ -210,7 +210,8 @@ def _pub_plan(df_figs, ana_to_sis: dict, review_path: str):
 
     Returns:
         df (DataFrame): `df_figs` with `analysis name`, `analysis label` and the output paths
-            (`review path`, `script path`, `config path`, `data path`; the last three relative to `pub_path`).
+            (`review path`: `<review_path>/plots/fig<id>`, the saved plot's directory; `script path`, `config path`,
+            `data path`: relative to `pub_path`).
     """
     from roux.lib.sys import to_path
 
@@ -220,7 +221,7 @@ def _pub_plan(df_figs, ana_to_sis: dict, review_path: str):
     df = df_figs.copy()
     df["analysis name"] = df["fig i"].map(fig_to_ana)
     df["analysis label"] = df["analysis name"].str.lower().apply(to_path)
-    df["review path"] = df["fig"].apply(lambda s: f"{review_path}/repo/figs/fig{s}")
+    df["review path"] = df["fig"].apply(lambda s: f"{review_path}/plots/fig{s}")
     for k, d, ext in [
         ("script", "scripts", "py"),
         ("config", "configs/analyses", "yaml"),
@@ -420,6 +421,137 @@ def _read_cfg(cfg_path: str) -> dict:
     return kws
 
 
+def _get_review_copies(review_path: str) -> dict:
+    """
+    The review copies of the plots in `<review_path>/plots/`: `fig<id>/` (the saved plot) and `fig<id>.{pdf,png}`.
+
+    Returns:
+        copies (dict): `{id: [paths]}`.
+    """
+    out = {}
+    for p in sorted((Path(review_path) / "plots").glob("fig*")):
+        if p.is_dir() or p.suffix in [".pdf", ".png"]:
+            out.setdefault(p.name.removeprefix("fig").split(".")[0], []).append(p)
+    return out
+
+
+def get_review_stale(
+    review_path: str,
+    figs: dict,
+    tag: str = None,
+    tag_pattern: str = None,
+    input_path: str = ".",
+) -> dict:
+    """
+    The review copies (`<review_path>/plots/`) of the plots changed since: a plot is unchanged if its stats are the same (`stats.yaml`), or, without stats, its png's pixels (a plot saved again, the same: not stale).
+
+    A copy not made yet: not stale (the review makes it). The copies of plots no longer in `figs`: `not in figs`.
+
+    Parameters:
+        review_path (str): the directory of the review files e.g. `results/latest`.
+        figs (dict): the plots of the figures, see `read_figs`.
+        tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
+        input_path (str): the root of the repository; the plot paths are relative to it.
+
+    Returns:
+        stale (dict): `{id: [what differs]}` (the ids of `figs.tsv` e.g. `1C1`).
+    """
+    import matplotlib.image as mpimg
+    import numpy as np
+
+    from roux.lib.io import read_dict
+
+    def read_stats(p: Path) -> dict:
+        return (read_dict(str(p)) or {}) if p.exists() else {}
+
+    review = Path(review_path)
+    df = read_figs(
+        figs, tag=tag, tag_pattern=tag_pattern, input_path=input_path, check=False
+    )
+    out = {}
+    for _, x in df.loc[df["exists"]].iterrows():
+        src, dst = Path(x["input path"]), review / f"plots/fig{x['fig']}"
+        stats = read_stats(src / "stats.yaml")
+        if stats:
+            if (dst / "stats.yaml").exists() and stats != read_stats(
+                dst / "stats.yaml"
+            ):
+                out[x["fig"]] = ["stats"]
+            continue
+        png_src, png_dst = src.with_suffix(".png"), dst.with_suffix(".png")
+        if png_src.exists() and png_dst.exists():
+            a, b = mpimg.imread(png_src), mpimg.imread(png_dst)
+            if a.shape != b.shape or not np.array_equal(a, b):
+                out[x["fig"]] = ["png"]
+    ## the copies of plots no longer in figs
+    for i in _get_review_copies(review_path):
+        if i not in set(df["fig"]):
+            out.setdefault(i, ["not in figs"])
+    return out
+
+
+def to_review_archive(review_path: str, ids: list) -> Path:
+    """
+    The review copies of the plots `ids` (`plots/fig<id>/`, `plots/fig<id>.*`) moved into an archive, `<review_path>/.bak/plots_<ISO datetime, basic>.tar.gz` (then removed: the review remakes them).
+
+    Parameters:
+        review_path (str): the directory of the review files e.g. `results/latest`.
+        ids (list): the ids of the plots (of `figs.tsv` e.g. `1C1`).
+
+    Returns:
+        path (Path): of the archive.
+    """
+    import shutil
+    import tarfile
+    from datetime import datetime
+
+    review = Path(review_path)
+    copies = _get_review_copies(review_path)
+    paths = [p for i in ids for p in copies.get(i, [])]
+    out = review / f".bak/plots_{datetime.now().strftime('%Y%m%dT%H%M%S')}.tar.gz"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(out, "w:gz") as tar:
+        for p in paths:
+            tar.add(p, arcname=str(p.relative_to(review)))
+    for p in paths:
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
+    return out
+
+
+def check_review(
+    review_path: str,
+    figs: dict,
+    ids: list = None,
+    tag: str = None,
+    tag_pattern: str = None,
+    input_path: str = ".",
+) -> None:
+    """
+    Raise if review copies differ from their sources (`get_review_stale`; the copies of plots no longer in `figs` not counted), e.g. before composing the figures from them.
+
+    Parameters:
+        review_path (str): the directory of the review files e.g. `results/latest`.
+        figs (dict): the plots of the figures, see `read_figs`.
+        ids (list): the figures to check (`fig i` e.g. `1`, `S2`); by default all.
+        tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
+        input_path (str): the root of the repository; the plot paths are relative to it.
+    """
+    ids = [str(s) for s in (ids or [])]
+    stale = {
+        k: v
+        for k, v in get_review_stale(
+            review_path, figs, tag=tag, tag_pattern=tag_pattern, input_path=input_path
+        ).items()
+        if v != ["not in figs"]
+        and (not ids or re.match(r"[A-Z]?\d+", k).group() in ids)
+    }
+    if stale:
+        raise ValueError(
+            "review copies differing from their sources (remake them with `to_review`): "
+            + ", ".join(f"{k} ({', '.join(v)})" for k, v in stale.items())
+        )
+
+
 def to_review(
     input_path=None,
     review_path=None,
@@ -433,13 +565,16 @@ def to_review(
     force=False,
     force_stats=False,
     review_stats=True,
+    archive=False,
 ):
     """
     The review files of `to_pub`, in the analysis repository only (no git checks, no paper repository).
 
-    In `review_path`: `figs.tsv`, `figs/fig<id>.pdf` (an error if the plot's pdf is missing) and `figs/fig<id>.png`
-    (if the plot has one; else a warning), `repo/figs/fig<id>/` (data, config, cleaned plot script and stats of each plot), `stats.yaml` (`<fig>:<key>`), `stats_fmt.json` (`{{<fig>:<key>}}`: the formatted numbers;
-    these two only with `review_stats`) and the source data excel.
+    In `<review_path>/plots/` (flat, as `roux.viz.io.to_plot` saves a plot): `fig<id>.pdf` (an error if the plot's
+    pdf is missing) and `fig<id>.png` (if the plot has one; else a warning) next to `fig<id>/` (data, config, cleaned
+    plot script and stats of each plot), `figs.tsv`, `stats.yaml` (`<fig>:<key>`) and `stats_fmt.json`
+    (`{{<fig>:<key>}}`: the formatted numbers; these two only with `review_stats`); in `review_path`, the source
+    data excel.
 
     Usage:
         From the root of the repository.
@@ -461,7 +596,8 @@ def to_review(
         check (bool): raise if a plot is missing; else warn and skip it (`exists` in `figs.tsv`).
         force (bool): remake the outputs that exist.
         force_stats (bool): remake the stats (each plot replotted: `stats.yaml`, and `stats.yaml`/`stats_fmt.json` of the review), the other outputs that exist kept.
-        review_stats (bool): write the review's `stats.yaml` and `stats_fmt.json` (the stats of all the plots, flat); else only those of each plot (`repo/figs/fig<id>/stats.yaml`).
+        review_stats (bool): write the review's `stats.yaml` and `stats_fmt.json` (the stats of all the plots, flat); else only those of each plot (`plots/fig<id>/stats.yaml`).
+        archive (bool): the copies that differ from their sources, and those of plots no longer in `figs` (`get_review_stale`): warned about, archived (`to_review_archive`) and remade.
 
     Returns:
         pd.DataFrame: the plan (see `_pub_plan`) of the plots with data.
@@ -478,6 +614,7 @@ def to_review(
             "force",
             "force_stats",
             "review_stats",
+            "archive",
         }
         kws = {k: v for k, v in kws.items() if k in keys or k == "output_path"}
         if review_path is None:
@@ -498,6 +635,7 @@ def to_review(
             force=force,
             force_stats=force_stats,
             review_stats=review_stats,
+            archive=archive,
             **kws,
         )
     assert review_path is not None, "`review_path` is required"
@@ -505,6 +643,18 @@ def to_review(
         excel = "tables/source_data.xlsx"
     for k, v in dict(figs=figs, ana_to_sis=ana_to_sis).items():
         assert v is not None, f"`{k}` is required"
+
+    ## the stale copies: archived, then remade (missing)
+    if archive:
+        stale = get_review_stale(
+            review_path, figs, tag=tag, tag_pattern=tag_pattern, input_path=input_path
+        )
+        if stale:
+            for k, v in stale.items():
+                logging.warning(f"review copy stale: {k} ({', '.join(v)})")
+            logging.warning(
+                f"archived ({len(stale)}): {to_review_archive(review_path, list(stale))}"
+            )
 
     df = _pub_plan(
         read_figs(
@@ -524,8 +674,8 @@ def to_review(
     from roux.lib.io import to_table
 
     review = Path(review_path)
-    (review / "figs").mkdir(parents=True, exist_ok=True)
-    to_table(df, str(review / "figs.tsv"))
+    (review / "plots").mkdir(parents=True, exist_ok=True)
+    to_table(df, str(review / "plots/figs.tsv"))
     ## the missing plots (`check=False`): warned by `read_figs`
     df = df.loc[df["exists"], :]
     stats = {}
@@ -538,7 +688,7 @@ def to_review(
         for ext in ["pdf", "png"]:
             src, dst = (
                 Path(f"{x['input path']}.{ext}"),
-                review / f"figs/fig{x['fig']}.{ext}",
+                review / f"plots/fig{x['fig']}.{ext}",
             )
             if dst.exists() and not force:
                 continue
@@ -560,13 +710,13 @@ def to_review(
         stats_flat = flatten_dict(
             {k: flatten_dict(v, sep=":") for k, v in stats.items() if v}, sep=":"
         )
-        to_dict(stats_flat, str(review / "stats.yaml"))
+        to_dict(stats_flat, str(review / "plots/stats.yaml"))
         to_dict(
             {
                 "{{" + k + "}}": v if isinstance(v, str) else format_number(v)
                 for k, v in stats_flat.items()
             },
-            str(review / "stats_fmt.json"),
+            str(review / "plots/stats_fmt.json"),
         )
 
     ## the plots with data (not skipped)
@@ -616,9 +766,9 @@ def to_pub(
     """
     Analysis repository to a paper repository, in a worktree of the same repository (orphan branch, made by the user).
 
-    The review files (in the directory of `output_path`): `figs.tsv`, `figs/fig<id>.pdf` (and `.png`), `repo/figs/fig<id>/`
-    (data, config, cleaned plot script and stats of each plot), `stats.yaml` (`<fig>:<key>`), `stats_fmt.json`
-    (`{{<fig>:<key>}}`: the formatted numbers) and the source data excel.
+    The review files (in the directory of `output_path`), see `to_review`: in `plots/`, `fig<id>.pdf` (and `.png`)
+    next to `fig<id>/` (data, config, cleaned plot script and stats of each plot), `figs.tsv`, `stats.yaml`
+    (`<fig>:<key>`), `stats_fmt.json` (`{{<fig>:<key>}}`: the formatted numbers); the source data excel.
 
     Per analysis, the paper repository holds the scripts (`scripts/<analysis>/<script>.py`), their configs
     (`configs/analyses/<analysis>/<script>.yaml`) and the source data (`data/analyses/<analysis>/<script>.pqt`)
