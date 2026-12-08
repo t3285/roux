@@ -536,6 +536,70 @@ def test_to_pub_folder(tmp_path, capsys):
     assert "git =" not in pyproject
 
 
+README = """# Title
+
+## Contents
+<!-- dev -->
+    ├── nbs/   ## notebooks
+<!-- /dev -->
+<!-- pub
+    ├── scripts/   ## plot scripts
+-->
+
+## Usage
+<!-- dev -->
+python workflow.py --go
+<!-- /dev -->
+<!-- pub
+uv sync
+
+{{analyses}}
+-->
+
+## Citation
+"""
+
+
+def test_to_pub_readme(tmp_path):
+    from roux.workflow.pub import _to_pub_readme, to_pub
+
+    text = _to_pub_readme(README, {"Analysis A": [1, "R2"], "Analysis B": []})
+    assert text == (
+        "# Title\n\n## Contents\n    ├── scripts/   ## plot scripts\n\n"
+        "## Usage\nuv sync\n\n"
+        "| | Analysis | Figures |\n|--|--------|-----------|\n"
+        "| 1 | Analysis A | 1, S1, R2 |\n| 2 | Analysis B | 2 |\n\n"
+        "## Citation\n"
+    )
+    with pytest.raises(AssertionError, match="unmatched"):
+        _to_pub_readme("<!-- dev -->\nx\n", {"A": []})
+
+    ## in to_pub: README.md of the paper repository
+    import yaml
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "README.md").write_text(README)
+    cfg = dict(
+        input_path=".",
+        output_path="results/latest.yaml",
+        figs={1: {"A": {"script": "a", "plots": ["outputs/v1/a1.pdf"]}}},
+        ana_to_sis={"Analysis A": []},
+        excel=False,
+        readme_path="README.md",
+    )
+    (repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    _save_plot(repo / "outputs/v1/a1.pdf")
+    to_pub(input_path=str(repo / "to_pub.cfg"))
+    text = (repo / "results/latest/repo/README.md").read_text()
+    assert "uv sync" in text and "workflow.py" not in text and "<!--" not in text
+    ## not both `readme_path` and a copied README.md
+    cfg["copy"] = {"README.md": "README.md"}
+    (repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    with pytest.raises(AssertionError, match="not both"):
+        to_pub(input_path=str(repo / "to_pub.cfg"))
+
+
 def test_to_review(tmp_path, monkeypatch):
     """The review files only: no git repository, no paper repository."""
     import yaml

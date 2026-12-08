@@ -467,6 +467,42 @@ def _to_pub_pyproject(
     return text
 
 
+def _to_pub_readme(text: str, ana_to_sis: dict) -> str:
+    """
+    The README of the paper repository, filtered from that of the analysis repository: the `<!-- dev -->` ... `<!-- /dev -->` blocks dropped, the `<!-- pub ... -->` blocks uncovered (hidden comments in the analysis repository's README) and `{{analyses}}` filled with the table of the analyses and their figures.
+
+    Parameters:
+        text (str): the README of the analysis repository.
+        ana_to_sis (dict): see `_get_analyses`.
+
+    Returns:
+        text (str): the README of the paper repository.
+
+    Examples:
+        <!-- dev -->
+        Only in the analysis repository.
+        <!-- /dev -->
+        <!-- pub
+        Only in the paper repository.
+
+        {{analyses}}
+        -->
+    """
+    assert text.count("<!-- dev -->") == text.count("<!-- /dev -->"), (
+        "unmatched `<!-- dev -->` and `<!-- /dev -->`"
+    )
+    text = re.sub(r"<!-- dev -->.*?<!-- /dev -->\n?", "", text, flags=re.DOTALL)
+    text = re.sub(r"<!-- pub[ \t]*\n(.*?)\n?-->", r"\1", text, flags=re.DOTALL)
+    assert "<!-- pub" not in text, "a `<!-- pub` not followed by a new line"
+    ## the analyses and their figures (main, SI and the others e.g. of a response letter)
+    fig_to_ana = _get_analyses(ana_to_sis)
+    rows = ["| | Analysis | Figures |", "|--|--------|-----------|"] + [
+        f"| {i} | {name} | {', '.join(k for k, v in fig_to_ana.items() if v == name)} |"
+        for i, name in enumerate(ana_to_sis, 1)
+    ]
+    return text.replace("{{analyses}}", "\n".join(rows))
+
+
 def _read_cfg(cfg_path: str) -> dict:
     """
     The params of `to_pub` from a params file: the paths (`*_path` and the sources of `copy`) are relative to its directory (the root of the repository) and are resolved here.
@@ -818,6 +854,7 @@ def to_pub(
     tag_pattern=None,
     ana_to_sis=None,
     copy=None,
+    readme_path=None,
     gitignore=None,
     cols_desc=None,
     inline=None,
@@ -871,6 +908,7 @@ def to_pub(
         tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
         ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures, see `_get_analyses`.
         copy (dict): `{source: destination}` files to copy; the destinations are relative to `pub_path`.
+        readme_path (str): the README of the repository, filtered into that of the paper repository (`README.md`), see `_to_pub_readme`.
         gitignore (list): lines added to the `.gitignore` of the repository, for the paper repository.
         cols_desc (dict): `{column: description}` for the source data excel.
         inline (list): the local packages of the repository whose functions are copied into the scripts, see `_to_pub_script`.
@@ -912,6 +950,9 @@ def to_pub(
 
     for k, v in dict(figs=figs, ana_to_sis=ana_to_sis).items():
         assert v is not None, f"`{k}` is required"
+    assert not (readme_path and "README.md" in (copy or {}).values()), (
+        "README.md: from `readme_path` or `copy`, not both"
+    )
     review_path = Path(output_path).with_suffix("").as_posix()
     if pub_path is None:
         assert not git, "`pub_path` is required with `git`"
@@ -957,7 +998,9 @@ def to_pub(
             )
         for s, d in (copy or {}).items():
             print("copy", s, "->", d)
-        for s in ["configs/analyses.yaml", "pyproject.toml", ".gitignore"]:
+        for s in ["configs/analyses.yaml", "pyproject.toml", ".gitignore"] + (
+            ["README.md"] if readme_path else []
+        ):
             print("write", s)
         return
 
@@ -1008,6 +1051,10 @@ def to_pub(
         )
         for s, d in (copy or {}).items():
             shutil.copy2(s, put(d))
+        if readme_path:
+            put("README.md").write_text(
+                _to_pub_readme(Path(readme_path).read_text(), ana_to_sis)
+            )
         ## pyproject.toml, without the tables of `pyproject_drop` (e.g. the local sources), with `sources`
         if (src / "pyproject.toml").exists():
             put("pyproject.toml").write_text(
