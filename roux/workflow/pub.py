@@ -317,146 +317,25 @@ def _to_panel(
     return stats
 
 
-def _to_pub_script(p: str, outp: str, src_dir_path: str, inline: list = None) -> str:
+def _to_pub_script(p: str, outp: str) -> str:
     """
-    A plot script (`plot.py` of `to_plot`) -> a script of the paper repository.
+    A plot script (`plot.py` of `to_plot`) -> a script of the paper repository: its imports kept (the local packages
+    copied into the paper repository, see `_get_package_files`).
 
     Parameters:
         p (str): input path.
         outp (str): output path.
-        src_dir_path (str): the root of the source repository, where the packages of `inline` are.
-        inline (list): the local packages (top-level names) whose imports are replaced by the source of the imported functions and of what they need, each once: the other functions of their module that they use, and the functions of the local imports in their bodies (those imports replaced by `pass`); with the imports of these modules. Also inside a `try` block (e.g. with `sys.path.append`).
 
     Returns:
         outp (str): output path.
 
     Notes:
-        The edits for the runner: the lines with `get_plot_inputs` are dropped, `plot_` -> `run`, `kws_plot` -> `config`.
+        The edits for the runner: the statements with `get_plot_inputs` dropped (also if over several lines),
+        `plot_` -> `run`, `kws_plot` -> `config`.
     """
     import ast
-    import textwrap
 
-    inline = [inline] if isinstance(inline, str) else (inline or [])
     text = Path(p).read_text()
-    lines = text.split("\n")
-
-    def is_local(n):
-        if isinstance(n, ast.ImportFrom):
-            return (n.module or "").split(".")[0] in inline
-        if isinstance(n, ast.Import):
-            local = [a.name.split(".")[0] in inline for a in n.names]
-            assert all(local) or not any(local), f"local and other imports: {n.names}"
-            return all(local)
-        return False
-
-    ## the modules imported with an alias (`import <module> as <alias>`): the alias dropped (`<alias>.f` -> `f`)
-    aliases = {}
-
-    def get_pairs(n, scope):
-        ## the (module, name) of a local import; of `import <module> as <alias>`: the names used as `<alias>.<name>`
-        ## in `scope`
-        if isinstance(n, ast.ImportFrom):
-            return [(n.module, a.name) for a in n.names]
-        pairs = []
-        for a in n.names:
-            assert a.asname, f"`import {a.name}` without an alias: use `as` or `from`"
-            aliases[a.asname] = a.name
-            pairs += [
-                (a.name, k)
-                for k in sorted(
-                    {
-                        x.attr
-                        for x in ast.walk(scope)
-                        if isinstance(x, ast.Attribute)
-                        and isinstance(x.value, ast.Name)
-                        and x.value.id == a.asname
-                    }
-                )
-            ]
-        return pairs
-
-    modules = {}
-
-    def read_module(module):
-        ## a local module: its source, its functions and classes, its (non-local) imports
-        if module not in modules:
-            mp = Path(src_dir_path) / (module.replace(".", "/") + ".py")
-            mt = mp.read_text()
-            mtree = ast.parse(mt)
-            defs = {
-                x.name: x
-                for x in mtree.body
-                if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            }
-            imps = [
-                ast.get_source_segment(mt, x)
-                for x in mtree.body
-                if isinstance(x, (ast.Import, ast.ImportFrom)) and not is_local(x)
-            ]
-            modules[module] = (mp, mt, defs, imps)
-        return modules[module]
-
-    def get_source(pairs):
-        ## the imported functions (`pairs`: (module, name)) and what they need, each once: the other functions of
-        ## their module, and the functions of the local imports in their bodies (those imports replaced by `pass`);
-        ## the imports of their modules first
-        todo, seen, imps, srcs = list(pairs), set(), [], {}
-        while todo:
-            module, name = todo.pop(0)
-            if (module, name) in seen:
-                continue
-            seen.add((module, name))
-            mp, mt, defs, mimps = read_module(module)
-            assert name in defs, (mp, name)
-            d = defs[name]
-            imps += [s for s in mimps if s not in imps]
-            used = {x.id for x in ast.walk(d) if isinstance(x, ast.Name)}
-            todo += [(module, k) for k in sorted(used & (set(defs) - {name}))]
-            nested = [x for x in ast.walk(d) if is_local(x)]
-            todo += [p for x in nested for p in get_pairs(x, d)]
-            src = ast.get_source_segment(mt, d).split("\n")
-            for x in nested:
-                i, j = x.lineno - d.lineno, x.end_lineno - d.lineno
-                src[i : j + 1] = [" " * x.col_offset + "pass"] + [None] * (j - i)
-            srcs.setdefault(module, []).append(
-                "\n".join(s for s in src if s is not None)
-            )
-        return "\n".join(
-            imps
-            + [
-                s
-                for module, l in srcs.items()
-                for s in [f"## from the source: {module}"] + l
-            ]
-        )
-
-    ## the blocks to replace: (first line, last line, indent, the nodes with the imports)
-    blocks = []
-    tree = ast.parse(text)
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Try) and any(
-            is_local(x) for b in n.body for x in ast.walk(b)
-        ):
-            nodes = [x for b in n.body for x in ast.walk(b) if is_local(x)]
-            blocks.append((n.lineno, n.end_lineno, n.col_offset, nodes))
-        elif is_local(n):
-            blocks.append((n.lineno, n.end_lineno, n.col_offset, [n]))
-    ## the outer blocks only (a `try` contains its imports)
-    blocks = [
-        b
-        for b in blocks
-        if not any(o[0] <= b[0] and b[1] <= o[1] and o != b for o in blocks)
-    ]
-    for start, end, col, nodes in sorted(blocks, key=lambda b: b[0], reverse=True):
-        code = textwrap.indent(
-            get_source([p for n in nodes for p in get_pairs(n, tree)]), " " * col
-        )
-        lines[start - 1 : end] = code.split("\n")
-    text = "\n".join(lines)
-    for alias in aliases:
-        text = re.sub(rf"(?<![\w.]){re.escape(alias)}\.", "", text)
-
-    ## the edits for the runner: the statements with `get_plot_inputs` dropped (also if over several lines)
     lines = text.split("\n")
     for start, end in sorted(
         {
@@ -474,6 +353,63 @@ def _to_pub_script(p: str, outp: str, src_dir_path: str, inline: list = None) ->
     Path(outp).parent.mkdir(parents=True, exist_ok=True)
     Path(outp).write_text(text)
     return outp
+
+
+def _get_package_files(paths: list, src_dir_path: str, packages: list) -> list:
+    """
+    The files of local packages that scripts need: their imports of the packages, transitively (also the imports
+    inside functions, and `from <package>.<module> import <submodule>`), with the `__init__.py` of the packages on
+    the way.
+
+    Parameters:
+        paths (list): the scripts.
+        src_dir_path (str): the root of the source repository, where the packages are.
+        packages (list): the local packages (top-level names) e.g. `['modules']`.
+
+    Returns:
+        files (list): relative to `src_dir_path`, sorted.
+    """
+    import ast
+
+    src = Path(src_dir_path)
+
+    def get_imports(path):
+        out = set()
+        for n in ast.walk(ast.parse(Path(path).read_text())):
+            if (
+                isinstance(n, ast.ImportFrom)
+                and (n.module or "").split(".")[0] in packages
+            ):
+                out |= {n.module} | {f"{n.module}.{a.name}" for a in n.names}
+            elif isinstance(n, ast.Import):
+                out |= {a.name for a in n.names if a.name.split(".")[0] in packages}
+        return out
+
+    def to_file(module):
+        p = src / module.replace(".", "/")
+        for f in [p.with_suffix(".py"), p / "__init__.py"]:
+            if f.exists():
+                return f
+        return None
+
+    todo, seen, files = set(), set(), set()
+    for p in paths:
+        todo |= get_imports(p)
+    while todo:
+        module = todo.pop()
+        if module in seen:
+            continue
+        seen.add(module)
+        f = to_file(module)
+        if f is None:
+            ## e.g. `from <module> import <function>`: `<module>.<function>` is not a file
+            continue
+        files.add(f.relative_to(src))
+        for parent in f.relative_to(src).parents:
+            if parent.parts and (src / parent / "__init__.py").exists():
+                files.add(parent / "__init__.py")
+        todo |= get_imports(f)
+    return sorted(p.as_posix() for p in files)
 
 
 def _get_source_paths(src: str) -> dict:
@@ -1013,7 +949,7 @@ def to_pub(
     readme_path=None,
     gitignore=None,
     cols_desc=None,
-    inline=None,
+    packages=None,
     excel="tables/source_data.xlsx",
     pyproject_drop="tool.uv.sources",
     deps_drop=None,
@@ -1070,7 +1006,7 @@ def to_pub(
         readme_path (str): the README of the repository, filtered into that of the paper repository (`README.md`), see `_to_pub_readme`.
         gitignore (list): lines added to the `.gitignore` of the repository, for the paper repository.
         cols_desc (dict): `{column: description}` for the source data excel.
-        inline (list): the local packages of the repository whose functions are copied into the scripts, see `_to_pub_script`.
+        packages (list): the local packages of the repository (top-level names e.g. `modules`) whose files the scripts import (transitively) are copied into the paper repository (same paths; the imports kept), see `_get_package_files`.
         excel (str): the source data excel (a sheet per plot), relative to the review directory.
         pyproject_drop (str): tables (comma-separated) of `pyproject.toml` not to carry over.
         deps_drop (str): packages (comma-separated) of `pyproject.toml` not to carry over (e.g. not needed by the plot scripts), see `_to_pub_pyproject`.
@@ -1109,7 +1045,11 @@ def to_pub(
             ).items()
             if v
         }
-        return call_with_kws(to_pub, _read_cfg(input_path), **overrides)
+        kws = _read_cfg(input_path)
+        assert "inline" not in kws, (
+            "`inline` (functions pasted into the scripts) is replaced by `packages` (the needed files copied)"
+        )
+        return call_with_kws(to_pub, kws, **overrides)
 
     for k, v in dict(figs=figs, ana_to_sis=ana_to_sis).items():
         assert v is not None, f"`{k}` is required"
@@ -1203,14 +1143,15 @@ def to_pub(
             return tmp / rel
 
         for _, x in df.iterrows():
-            _to_pub_script(
-                f"{x['review path']}/plot.py",
-                str(put(x["script path"])),
-                src_dir_path=input_path,
-                inline=inline,
-            )
+            _to_pub_script(f"{x['review path']}/plot.py", str(put(x["script path"])))
             shutil.copy2(f"{x['review path']}/config.yaml", put(x["config path"]))
             shutil.copy2(f"{x['review path']}/data.pqt", put(x["data path"]))
+        ## the files of the local packages that the scripts import (same paths; the imports kept)
+        packages = [packages] if isinstance(packages, str) else (packages or [])
+        for rel in _get_package_files(
+            [f"{p}/plot.py" for p in df["review path"]], input_path, packages
+        ):
+            shutil.copy2(Path(input_path) / rel, put(rel))
         to_dict(
             df.groupby("analysis label", sort=False)["script label"]
             .agg(list)
@@ -1271,7 +1212,7 @@ def to_pub(
     ## stale: the generated kinds of files that are not in this run (not removed)
     stale = sorted(
         p.relative_to(out).as_posix()
-        for d in ["scripts", "configs/analyses", "data/analyses"]
+        for d in ["scripts", "configs/analyses", "data/analyses", *packages]
         for p in (out / d).rglob("*")
         if p.is_file() and p.relative_to(out).as_posix() not in files
     )

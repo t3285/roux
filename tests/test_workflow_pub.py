@@ -320,97 +320,48 @@ def test_to_panel(tmp_path):
 
 
 def test_to_pub_script(tmp_path):
+    """The runner edits only: the imports kept, the `get_plot_inputs` statements dropped (also over several lines)."""
     from roux.workflow.pub import _to_pub_script
 
-    (tmp_path / "helpers").mkdir()
-    (tmp_path / "helpers/__init__.py").write_text("")
-    (tmp_path / "helpers/mod.py").write_text(
-        "import math\n\n\ndef f(x):\n    return math.sqrt(x)\n\n\ndef g():\n    return f(1)\n"
-    )
     script = PLOT_PY.replace(
-        "    ## plotting\n",
-        "    ## plotting\n    try:\n        import sys\n        sys.path.append('../')\n"
-        "        from helpers.mod import f\n    except ImportError:\n        pass\n",
+        "    ## plotting\n", "    ## plotting\n    from helpers.mod import f\n"
     )
     (tmp_path / "plot.py").write_text(script)
-    outp = _to_pub_script(
-        str(tmp_path / "plot.py"),
-        str(tmp_path / "out/a.py"),
-        src_dir_path=str(tmp_path),
-        inline=["helpers"],
-    )
-    text = Path(outp).read_text()
-    compile(text, outp, "exec")
-    assert "from helpers" not in text and "sys.path.append" not in text
-    assert "    import math\n    ## from the source: helpers.mod\n    def f(x):" in text
-    assert "def g" not in text
+    text = Path(
+        _to_pub_script(str(tmp_path / "plot.py"), str(tmp_path / "out/a.py"))
+    ).read_text()
+    compile(text, "a.py", "exec")
+    assert "from helpers.mod import f" in text
     assert "def run(" in text and "kws_plot" not in text and "config" in text
     assert "get_plot_inputs" not in text
-    ## without `inline`: the imports are kept
-    _to_pub_script(
-        str(tmp_path / "plot.py"),
-        str(tmp_path / "out/b.py"),
-        src_dir_path=str(tmp_path),
-    )
-    assert "from helpers.mod import f" in (tmp_path / "out/b.py").read_text()
-    ## a function that needs another function of its module: both copied
-    (tmp_path / "plot.py").write_text(script.replace("import f\n", "import g\n"))
-    _to_pub_script(
-        str(tmp_path / "plot.py"),
-        str(tmp_path / "out/c.py"),
-        src_dir_path=str(tmp_path),
-        inline="helpers",
-    )
-    text = (tmp_path / "out/c.py").read_text()
-    compile(text, "c.py", "exec")
-    assert "def g():" in text and "def f(x):" in text
-    ## a local import in a function's body, of a function needing another one: all copied, each once, the
-    ## imports of their modules first; the copies run without the local package
-    (tmp_path / "helpers/other.py").write_text(
-        "import os\n\n\ndef h():\n    from helpers.mod import g, f\n    return g() + f(4)\n"
-    )
-    (tmp_path / "plot.py").write_text("from helpers.other import h\n")
-    _to_pub_script(
-        str(tmp_path / "plot.py"),
-        str(tmp_path / "out/d.py"),
-        src_dir_path=str(tmp_path),
-        inline="helpers",
-    )
-    text = (tmp_path / "out/d.py").read_text()
-    assert "from helpers" not in text
-    assert [text.count(f"def {k}(") for k in "hgf"] == [1, 1, 1]
-    assert text.index("import os") < text.index("def h(")
-    assert text.index("import math") < text.index("def h(")
-    ns = {}
-    exec(compile(text, "d.py", "exec"), ns)
-    assert ns["h"]() == 3.0
-    ## `import <module> as <alias>`: the functions used as `<alias>.<name>` copied, the alias dropped; a
-    ## `get_plot_inputs` call over several lines dropped whole
+
+
+def test_get_package_files(tmp_path):
+    """The files of a local package that scripts import, transitively (also inside functions), with the
+    `__init__.py` on the way; not the other files."""
+    from roux.workflow.pub import _get_package_files
+
+    for rel, text in {
+        "helpers/__init__.py": "",
+        "helpers/viz/__init__.py": "",
+        "helpers/viz/a.py": "import math\n\n\ndef f():\n    from helpers.b import g\n    return g()\n",
+        "helpers/b.py": "from helpers import c\n\n\ndef g():\n    return c.h()\n",
+        "helpers/c.py": "def h():\n    return 1\n",
+        "helpers/unused.py": "",
+    }.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
     (tmp_path / "plot.py").write_text(
-        "from roux.viz.io import get_plot_inputs\n\n\ndef plot_(plotp=None, data=None, kws_plot=None):\n"
-        "    plotp, data, kws_plot = get_plot_inputs(\n        plotp=plotp, df1=data, kws_plot=kws_plot\n    )\n"
-        "    import helpers.mod as hm\n    return hm.g() + hm.f(9)\n"
+        "import pandas\n\n\ndef plot_():\n    import helpers.viz.a as va\n    return va.f()\n"
     )
-    _to_pub_script(
-        str(tmp_path / "plot.py"),
-        str(tmp_path / "out/e.py"),
-        src_dir_path=str(tmp_path),
-        inline="helpers",
-    )
-    text = (tmp_path / "out/e.py").read_text()
-    assert "hm." not in text and "import helpers" not in text
-    assert "get_plot_inputs" not in text
-    ns = {}
-    exec(compile(text, "e.py", "exec"), ns)
-    assert ns["run"]() == 4.0
-    with pytest.raises(AssertionError, match="without an alias"):
-        (tmp_path / "plot.py").write_text("import helpers.mod\n")
-        _to_pub_script(
-            str(tmp_path / "plot.py"),
-            str(tmp_path / "out/f.py"),
-            src_dir_path=str(tmp_path),
-            inline="helpers",
-        )
+    assert _get_package_files([tmp_path / "plot.py"], tmp_path, ["helpers"]) == [
+        "helpers/__init__.py",
+        "helpers/b.py",
+        "helpers/c.py",
+        "helpers/viz/__init__.py",
+        "helpers/viz/a.py",
+    ]
+    assert _get_package_files([tmp_path / "plot.py"], tmp_path, []) == []
 
 
 def test_to_pub(tmp_path, caplog, capsys):
@@ -533,7 +484,7 @@ def test_to_pub_folder(tmp_path, capsys):
     """By default a plain folder in the review directory (no git); the sources pinned, or editable."""
     import yaml
 
-    from roux.lib.io import read_dict
+    from roux.lib.io import read_dict, to_dict
     from roux.workflow.pub import to_pub
 
     ## a local package (the source), a git repository
@@ -560,17 +511,34 @@ def test_to_pub_folder(tmp_path, capsys):
         deps_drop="other",
         sources={"lib": "https://example.com/lib"},
         review_stats=False,
+        packages=["helpers"],
     )
     (repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    ## a local package that the plot imports
+    (repo / "helpers").mkdir()
+    (repo / "helpers/__init__.py").write_text("")
+    (repo / "helpers/mod.py").write_text("def f(x):\n    return x\n")
+    (repo / "helpers/unused.py").write_text("")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "init")
     _save_plot(repo / "outputs/v1/a1.pdf")
+    p = repo / "outputs/v1/a1/plot.py"
+    p.write_text(
+        p.read_text().replace(
+            "    ## plotting\n", "    ## plotting\n    from helpers.mod import f\n"
+        )
+    )
+    to_dict({"n": 3}, str(repo / "outputs/v1/a1/stats.yaml"))  ## no replot needed
 
     to_pub(input_path=str(repo / "to_pub.cfg"))
     out = repo / "results/latest/repo"
     assert not (out / ".git").exists() and "git -C" not in capsys.readouterr().out
     assert (out / "scripts/analysis_a/a.py").exists()
+    ## the package's needed files copied, the import kept
+    assert "from helpers.mod import f" in (out / "scripts/analysis_a/a.py").read_text()
+    assert (out / "helpers/mod.py").exists() and (out / "helpers/__init__.py").exists()
+    assert not (out / "helpers/unused.py").exists()
     ## without the review-level stats (review_stats); those of each plot kept
     assert not (repo / "results/latest/plots/stats.yaml").exists()
     assert (repo / "results/latest/plots/fig1/stats.yaml").exists()
