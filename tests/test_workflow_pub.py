@@ -177,7 +177,7 @@ def test_to_pub_needs_the_worktree(analysis_repo, capsys):
     from roux.workflow.pub import to_pub
 
     with pytest.raises(ValueError, match="to be made by the user"):
-        to_pub(input_path=str(analysis_repo / "to_pub.cfg"), dry_run="True")
+        to_pub(input_path=str(analysis_repo / "to_pub.cfg"), dry_run="True", git="True")
     assert "worktree add --orphan -b pub" in capsys.readouterr().out
 
 
@@ -392,6 +392,7 @@ def test_to_pub(tmp_path, caplog, capsys):
         copy={"README.md": "README.md"},
         gitignore=["!scripts/"],
         cols_desc={"x": "the x values", "z": "not a column"},
+        git=True,
     )
     (repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg, sort_keys=False))
     _git(repo, "init", "-q")
@@ -477,6 +478,62 @@ def test_to_pub(tmp_path, caplog, capsys):
     to_pub(input_path=str(repo / "to_pub.cfg"))
     assert "stale?): ['scripts/analysis_a/old.py']" in caplog.text
     assert (out / "NOTES.md").exists() and (out / "scripts/analysis_a/old.py").exists()
+
+
+def test_to_pub_folder(tmp_path, capsys):
+    """By default a plain folder in the review directory (no git); the sources pinned, or editable."""
+    import yaml
+
+    from roux.lib.io import read_dict
+    from roux.workflow.pub import to_pub
+
+    ## a local package (the source), a git repository
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "x.py").write_text("")
+    _git(lib, "init", "-q")
+    _git(lib, "add", "-A")
+    _git(lib, "commit", "-q", "-m", "init")
+    rev = _git_out(lib, "rev-parse", "HEAD").strip()
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "proj"\ndependencies = [\n    "lib[all]",\n    "other>=1",\n    "keep",\n]\n\n'
+        '[tool.uv.sources]\nlib = { path = "../lib", editable = true }\nother = { path = "../other" }\n'
+    )
+    cfg = dict(
+        input_path=".",
+        output_path="results/latest.yaml",
+        figs={1: {"A": {"script": "a", "plots": ["outputs/v1/a1.pdf"]}}},
+        ana_to_sis={"Analysis A": []},
+        excel=False,
+        deps_drop="other",
+        sources={"lib": "https://example.com/lib"},
+    )
+    (repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    _save_plot(repo / "outputs/v1/a1.pdf")
+
+    to_pub(input_path=str(repo / "to_pub.cfg"))
+    out = repo / "results/latest/repo"
+    assert not (out / ".git").exists() and "git -C" not in capsys.readouterr().out
+    assert (out / "scripts/analysis_a/a.py").exists()
+    assert read_dict(str(out / "configs/analyses.yaml")) == {"Analysis A": ["a"]}
+    pyproject = (out / "pyproject.toml").read_text()
+    assert '"lib[all]",' in pyproject and '"keep",' in pyproject
+    assert "other" not in pyproject and "../lib" not in pyproject
+    assert f'lib = {{ git = "https://example.com/lib", rev = "{rev}" }}' in pyproject
+    marker = read_dict(str(repo / "results/latest.yaml"))
+    assert marker["pub"] == {"path": str(out), "branch": None, "editable": False}
+
+    ## editable: the local repository, for a test here
+    to_pub(input_path=str(repo / "to_pub.cfg"), editable="True")
+    pyproject = (out / "pyproject.toml").read_text()
+    assert f'lib = {{ path = "{lib.resolve()}", editable = true }}' in pyproject
+    assert "git =" not in pyproject
 
 
 def test_to_review(tmp_path, monkeypatch):

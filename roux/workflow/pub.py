@@ -1,5 +1,5 @@
 """
-Analysis repository to a paper repository (`to_pub`, in a worktree on an orphan branch).
+Analysis repository to a paper repository (`to_pub`: a plain folder, or a worktree on an orphan branch).
 
 The paper repository holds, per analysis, the scripts, configs and source data of the figure panels.
 """
@@ -403,6 +403,70 @@ def _to_pub_script(p: str, outp: str, src_dir_path: str, inline: list = None) ->
     return outp
 
 
+def _to_pub_pyproject(
+    src: str,
+    drop: str = "tool.uv.sources",
+    deps_drop: str = None,
+    sources: dict = None,
+    editable: bool = False,
+) -> str:
+    """
+    The `pyproject.toml` of the paper repository, from that of the analysis repository.
+
+    Parameters:
+        src (str): the root of the analysis repository.
+        drop (str): tables (comma-separated) not to carry over (e.g. the local sources).
+        deps_drop (str): packages (comma-separated) not to carry over from the dependencies and the dependency groups (one requirement per line).
+        sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, each at the commit (`HEAD`) of its local repository, the `path` of the package in the `[tool.uv.sources]` of the analysis repository.
+        editable (bool): the sources as the local repositories (absolute paths, editable), e.g. to test the paper repository where the git urls are not reachable.
+
+    Returns:
+        text (str): the `pyproject.toml`.
+    """
+    from roux.workflow._worktree import _git
+
+    text = (Path(src) / "pyproject.toml").read_text()
+    ## the local paths of the sources (before they are dropped)
+    table, paths = None, {}
+    for s in text.split("\n"):
+        if s.strip().startswith("["):
+            table = s.strip()
+        elif table == "[tool.uv.sources]":
+            m = re.match(r'\s*([\w.-]+)\s*=\s*\{.*path\s*=\s*"([^"]+)"', s)
+            if m:
+                paths[m.group(1)] = m.group(2)
+    drop = {f"[{s.strip()}]" for s in (drop or "").split(",") if s.strip()}
+    deps = [s.strip() for s in (deps_drop or "").split(",") if s.strip()]
+    lines, skip = [], False
+    for s in text.split("\n"):
+        if s.strip().startswith("["):
+            skip = s.strip() in drop
+        if skip or any(
+            re.match(rf'\s*"{re.escape(d)}([\[<>=!~ ;].*)?"', s) for d in deps
+        ):
+            continue
+        lines.append(s)
+    text = "\n".join(lines).rstrip("\n") + "\n"
+    if sources:
+        rows = []
+        for name, url in sources.items():
+            assert name in paths, (
+                f"`{name}`: no `path` in the [tool.uv.sources] of {src}/pyproject.toml"
+            )
+            local = (Path(src) / paths[name]).resolve()
+            if editable:
+                rows.append(f'{name} = {{ path = "{local}", editable = true }}')
+                continue
+            if _git(local, "status --porcelain --untracked-files=no"):
+                logging.warning(
+                    f"{local}: uncommitted changes, not in the pinned commit"
+                )
+            rev = _git(local, "rev-parse HEAD")
+            rows.append(f'{name} = {{ git = "{url}", rev = "{rev}" }}')
+        text += "\n[tool.uv.sources]\n" + "\n".join(rows) + "\n"
+    return text
+
+
 def _read_cfg(cfg_path: str) -> dict:
     """
     The params of `to_pub` from a params file: the paths (`*_path` and the sources of `copy`) are relative to its directory (the root of the repository) and are resolved here.
@@ -759,12 +823,17 @@ def to_pub(
     inline=None,
     excel="tables/source_data.xlsx",
     pyproject_drop="tool.uv.sources",
+    deps_drop=None,
+    sources=None,
+    editable="False",
+    git="False",
     allow_dirty="False",
     dry_run="False",
     force="False",
 ):
     """
-    Analysis repository to a paper repository, in a worktree of the same repository (orphan branch, made by the user).
+    Analysis repository to a paper repository: a plain folder (by default `<review dir>/repo`), or with `git` a
+    worktree of the same repository (orphan branch, made by the user).
 
     The review files (in the directory of `output_path`), see `to_review`: in `plots/`, `fig<id>.pdf` (and `.png`)
     next to `fig<id>/` (data, config, cleaned plot script and stats of each plot), `figs.tsv`, `stats.yaml`
@@ -772,7 +841,8 @@ def to_pub(
 
     Per analysis, the paper repository holds the scripts (`scripts/<analysis>/<script>.py`), their configs
     (`configs/analyses/<analysis>/<script>.yaml`) and the source data (`data/analyses/<analysis>/<script>.pqt`)
-    of the figure panels. Nothing is committed: the git commands are printed.
+    of the figure panels, and `configs/analyses.yaml` (`{analysis name: [script names]}`). With `git`, nothing is
+    committed: the git commands are printed.
 
     Usage:
         On command line, from the root of the repository.
@@ -780,19 +850,23 @@ def to_pub(
         ## params file, by default `to_pub.cfg`; its paths are relative to its directory
         roux to-pub --input-path to_pub.cfg --dry-run True
 
+        ## the paper repository with the local sources (editable), e.g. to test it (`uv sync` in it)
+        roux to-pub --input-path to_pub.cfg --editable True --force True
+
         ## params e.g.
         input_path: '.'
-        output_path: 'results/latest.yaml' # the review files are in `results/latest/`
-        pub_path: '../proj-pub'
+        output_path: 'results/latest.yaml' # the review files are in `results/latest/`, the paper repository in `results/latest/repo/`
         tag: 'v2'
         tag_pattern: '(?<=outputs/)v\\d+(?=/)'
         figs: {1: {C: {script: counts, plots: [outputs/v1/a/dists_counts.pdf]}}}
         ana_to_sis: {'Analysis A': [1, 2]}
+        sources: {'roux': 'https://github.com/rraadd88/roux'}
+        deps_drop: 'intom'
 
     Parameters:
         input_path (str): path to the repository; or to the params file, if `output_path` is not provided.
         output_path (str): path to the marker, `<dir>.yaml`; `<dir>/` holds the review files.
-        pub_path (str): path to the paper repository, a worktree of the repository on an orphan branch (made by the user: `git worktree add --orphan -b pub <pub_path>`).
+        pub_path (str): path to the paper repository; by default `<dir>/repo` (`<dir>`: of `output_path`). With `git`, a worktree of the repository on an orphan branch (made by the user: `git worktree add --orphan -b pub <pub_path>`).
         figs (dict): the plots of the figures, see `read_figs`.
         tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
         ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures, see `_get_analyses`.
@@ -802,15 +876,19 @@ def to_pub(
         inline (list): the local packages of the repository whose functions are copied into the scripts, see `_to_pub_script`.
         excel (str): the source data excel (a sheet per plot), relative to the review directory.
         pyproject_drop (str): tables (comma-separated) of `pyproject.toml` not to carry over.
+        deps_drop (str): packages (comma-separated) of `pyproject.toml` not to carry over (e.g. not needed by the plot scripts), see `_to_pub_pyproject`.
+        sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, at the commits of the local repositories (the `path` of each in the repository's `[tool.uv.sources]`), see `_to_pub_pyproject`.
+        editable (bool): `sources` as the local repositories (absolute paths, editable), to test the paper repository here (not to publish).
+        git (bool): the paper repository is a worktree of the repository (checked; the git commands printed).
         allow_dirty (bool): allow the modified tracked files in the repository.
         dry_run (bool): only list the actions.
         force (bool): remake the outputs that exist.
 
     Requirements:
-        git>=2.42 (`worktree add --orphan`).
+        git>=2.42 (`worktree add --orphan`), with `git`.
     """
-    allow_dirty, dry_run, force = [
-        read_cli_pm(x) for x in [allow_dirty, dry_run, force]
+    editable, git, allow_dirty, dry_run, force = [
+        read_cli_pm(x) for x in [editable, git, allow_dirty, dry_run, force]
     ]
 
     ## params file
@@ -822,22 +900,36 @@ def to_pub(
         overrides = {
             k: v
             for k, v in dict(
-                allow_dirty=allow_dirty, dry_run=dry_run, force=force
+                editable=editable,
+                git=git,
+                allow_dirty=allow_dirty,
+                dry_run=dry_run,
+                force=force,
             ).items()
             if v
         }
         return call_with_kws(to_pub, _read_cfg(input_path), **overrides)
 
-    for k, v in dict(pub_path=pub_path, figs=figs, ana_to_sis=ana_to_sis).items():
+    for k, v in dict(figs=figs, ana_to_sis=ana_to_sis).items():
         assert v is not None, f"`{k}` is required"
     review_path = Path(output_path).with_suffix("").as_posix()
+    if pub_path is None:
+        assert not git, "`pub_path` is required with `git`"
+        pub_path = f"{review_path}/repo"
     src, out = Path(input_path), Path(pub_path)
 
     ## checks
-    dirty = _git(src, "status --porcelain --untracked-files=no")
-    if dirty and not allow_dirty:
-        raise ValueError(f"{src} has uncommitted changes (allow_dirty):\n{dirty}")
-    dev_branch, dev_sha, pub_branch = _check_pub_worktree(src, out, create=False)
+    dev_branch, dev_sha, pub_branch = None, None, None
+    if (src / ".git").exists():
+        dirty = _git(src, "status --porcelain --untracked-files=no")
+        if dirty and not allow_dirty:
+            raise ValueError(f"{src} has uncommitted changes (allow_dirty):\n{dirty}")
+        dev_branch = _git(src, "rev-parse --abbrev-ref HEAD")
+        dev_sha = _git(src, "rev-parse --short HEAD") + ("+" if dirty else "")
+    else:
+        assert not git, f"not a repository: {src}"
+    if git:
+        dev_branch, dev_sha, pub_branch = _check_pub_worktree(src, out, create=False)
     logging.info(f"{src} [{dev_branch} @ {dev_sha}] -> {out} [{pub_branch}]")
 
     if dry_run:
@@ -892,6 +984,7 @@ def to_pub(
     from roux.lib.io import read_dict
 
     files = []
+    out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as tmp:
         tmp = Path(tmp)
 
@@ -915,16 +1008,17 @@ def to_pub(
         )
         for s, d in (copy or {}).items():
             shutil.copy2(s, put(d))
-        ## pyproject.toml, without the tables of `pyproject_drop` (e.g. the local sources)
+        ## pyproject.toml, without the tables of `pyproject_drop` (e.g. the local sources), with `sources`
         if (src / "pyproject.toml").exists():
-            drop = {f"[{s.strip()}]" for s in pyproject_drop.split(",") if s.strip()}
-            lines, skip = [], False
-            for s in (src / "pyproject.toml").read_text().split("\n"):
-                if s.strip().startswith("["):
-                    skip = s.strip() in drop
-                if not skip:
-                    lines.append(s)
-            put("pyproject.toml").write_text("\n".join(lines).rstrip("\n") + "\n")
+            put("pyproject.toml").write_text(
+                _to_pub_pyproject(
+                    src,
+                    drop=pyproject_drop,
+                    deps_drop=deps_drop,
+                    sources=sources,
+                    editable=editable,
+                )
+            )
         ## .gitignore: of the repository + `gitignore` (the later lines win e.g. `!scripts/`)
         put(".gitignore").write_text(
             (
@@ -951,19 +1045,24 @@ def to_pub(
         logging.warning(f"in {out} but not generated (stale?): {stale}")
 
     ## the commit: by the user
-    import shlex
+    if git:
+        import shlex
 
-    msg = shlex.quote(f"+ from {dev_branch} @ {dev_sha}")
-    q = shlex.quote(str(out.resolve()))
-    print(
-        f"## to commit the paper repository:\ngit -C {q} add -A\ngit -C {q} commit -m {msg}"
-    )
+        msg = shlex.quote(f"+ from {dev_branch} @ {dev_sha}")
+        q = shlex.quote(str(out.resolve()))
+        print(
+            f"## to commit the paper repository:\ngit -C {q} add -A\ngit -C {q} commit -m {msg}"
+        )
+    if editable and sources:
+        logging.warning(
+            f"{out}: the local sources (editable), to test it, not to publish"
+        )
 
     ## marker
     to_dict(
         dict(
             source=dict(branch=dev_branch, sha=dev_sha, tag=tag),
-            pub=dict(path=str(out), branch=pub_branch),
+            pub=dict(path=str(out), branch=pub_branch, editable=editable),
             files=files,
         ),
         output_path,

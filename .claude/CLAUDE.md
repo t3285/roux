@@ -56,9 +56,10 @@ turns them into CLI scripts:
 - `to_pkg` (`roux/workflow/pkg.py`): a notebooks repository (`notebooks_X/`) -> a package in a git worktree on an orphan branch
   (`scr_X/`), configured by a params file (`to_pkg.cfg`). `to_scrs` does the same conversion into the
   source repository's git-ignored `scr_*/`. They share `_plan` (`_worktree.py`; old name `_pkg_plan`, deprecated) and `_to_scrs` (`scr.py`); keep them shared.
-- `to_pub` / `to_review` (`roux/workflow/pub.py`): an analysis repository -> a paper repository (worktree on an
-  orphan branch, `_check_pub_worktree` in `_worktree.py`) holding per figure panel its plot scripts, configs and
-  source data. Plots and their stats come from `roux.viz.io.to_plot`, which saves `stats.yaml` next to the plot
+- `to_pub` / `to_review` (`roux/workflow/pub.py`): an analysis repository -> a paper repository (a plain folder,
+  by default `<review dir>/repo`; with `git`, a worktree on an orphan branch, `_check_pub_worktree` in
+  `_worktree.py`) holding per figure panel its plot scripts, configs and source data; the review files flat in
+  `<review dir>/plots/`. Plots and their stats come from `roux.viz.io.to_plot`, which saves `stats.yaml` next to the plot
   (the given `stats` merged with the axes' `ax.stats`, set by e.g. `roux.viz.blends`); the stats helpers
   (`get_stats_dict`, `get_fig_stats`) live in `roux.lib.dict` and are re-exported by `pub`.
 - Layers: `pkg`, `pub` -> `_worktree` -> `scr` -> `nb`, `function`. `io.py` keeps the notebook runtime helpers (`set_outputs`,
