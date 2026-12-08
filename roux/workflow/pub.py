@@ -494,7 +494,6 @@ def _to_pub_lock(
 def _to_pub_pyproject(
     src: str,
     drop: str = "tool.uv.sources",
-    deps_drop: str = None,
     sources: dict = None,
     editable: bool = False,
     pins: list = None,
@@ -505,7 +504,6 @@ def _to_pub_pyproject(
     Parameters:
         src (str): the root of the analysis repository.
         drop (str): tables (comma-separated) not to carry over (e.g. the local sources).
-        deps_drop (str): packages (comma-separated) not to carry over from the dependencies and the dependency groups (one requirement per line).
         sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, each at the commit (`HEAD`) of its local repository, the `path` of the package in the `[tool.uv.sources]` of the analysis repository.
         editable (bool): the sources as the local repositories (absolute paths, editable), e.g. to test the paper repository where the git urls are not reachable.
         pins (list): `["<name>==<version>", ...]`, the `[tool.uv] constraint-dependencies` (e.g. the versions of the analysis repository's `uv.lock`, `_get_lock_pins`): any resolution keeps them.
@@ -519,14 +517,11 @@ def _to_pub_pyproject(
     ## the local paths of the sources (before they are dropped)
     paths = _get_source_paths(src)
     drop = {f"[{s.strip()}]" for s in (drop or "").split(",") if s.strip()}
-    deps = [s.strip() for s in (deps_drop or "").split(",") if s.strip()]
     lines, skip = [], False
     for s in text.split("\n"):
         if s.strip().startswith("["):
             skip = s.strip() in drop
-        if skip or any(
-            re.match(rf'\s*"{re.escape(d)}([\[<>=!~ ;].*)?"', s) for d in deps
-        ):
+        if skip:
             continue
         lines.append(s)
     text = "\n".join(lines).rstrip("\n") + "\n"
@@ -784,7 +779,7 @@ def to_review(
         tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
         ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures, see `_get_analyses`.
         cols_desc (dict): `{column: description}` for the source data excel.
-        excel (str): the source data excel (a sheet per plot), relative to `review_path`; by default `tables/source_data.xlsx`.
+        excel (str): the source data excel (a sheet per plot), relative to `review_path`; by default `tables/source_data.xlsx`; written if missing (`force` remakes it).
         check (bool): raise if a plot is missing; else warn and skip it (`exists` in `plots.tsv`).
         force (bool): remake the outputs that exist.
         force_stats (bool): remake the stats (each plot replotted: `stats.yaml`, and `stats.yaml`/`stats_fmt.json` of the review), the other outputs that exist kept.
@@ -924,7 +919,9 @@ def to_review(
     }
 
     ## source data excel: a sheet per plot; the column descriptions as comments
-    if excel:
+    if excel and (review / excel).exists() and not force:
+        logging.info(f"exists (force to remake): {review / excel}")
+    elif excel:
         cols = {c for d in dfs.values() for c in d.columns}
         comments = {c: s for c, s in (cols_desc or {}).items() if c in cols and s}
         (review / excel).parent.mkdir(parents=True, exist_ok=True)
@@ -952,7 +949,6 @@ def to_pub(
     packages=None,
     excel="tables/source_data.xlsx",
     pyproject_drop="tool.uv.sources",
-    deps_drop=None,
     sources=None,
     editable="False",
     git="False",
@@ -993,7 +989,6 @@ def to_pub(
         figs: {1: {C: {script: counts, plots: [outputs/v1/a/dists_counts.pdf]}}}
         ana_to_sis: {'Analysis A': [1, 2]}
         sources: {'roux': 'https://github.com/rraadd88/roux'}
-        deps_drop: 'intom'
 
     Parameters:
         input_path (str): path to the repository; or to the params file, if `output_path` is not provided.
@@ -1007,9 +1002,8 @@ def to_pub(
         gitignore (list): lines added to the `.gitignore` of the repository, for the paper repository.
         cols_desc (dict): `{column: description}` for the source data excel.
         packages (list): the local packages of the repository (top-level names e.g. `modules`) whose files the scripts import (transitively) are copied into the paper repository (same paths; the imports kept), see `_get_package_files`.
-        excel (str): the source data excel (a sheet per plot), relative to the review directory.
+        excel (str): the source data excel (a sheet per plot), relative to the review directory; written if missing (`force` remakes it).
         pyproject_drop (str): tables (comma-separated) of `pyproject.toml` not to carry over.
-        deps_drop (str): packages (comma-separated) of `pyproject.toml` not to carry over (e.g. not needed by the plot scripts), see `_to_pub_pyproject`.
         sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, at the commits of the local repositories (the `path` of each in the repository's `[tool.uv.sources]`), see `_to_pub_pyproject`.
         editable (bool): `sources` as the local repositories (absolute paths, editable), to test the paper repository here (not to publish).
         git (bool): the paper repository is a worktree of the repository (checked; the git commands printed).
@@ -1168,9 +1162,7 @@ def to_pub(
         ## `lock`, the analysis repository's environment: its `.python-version`, its versions (the pins of its
         ## `uv.lock` as constraints) and the `uv.lock`
         if (src / "pyproject.toml").exists():
-            kws_pyproject = dict(
-                drop=pyproject_drop, deps_drop=deps_drop, sources=sources
-            )
+            kws_pyproject = dict(drop=pyproject_drop, sources=sources)
             if lock:
                 assert (src / "uv.lock").exists(), f"no uv.lock in {src}"
                 kws_pyproject["pins"] = _get_lock_pins(src / "uv.lock")
@@ -1205,9 +1197,20 @@ def to_pub(
             + "\n".join(gitignore or [])
             + "\n"
         )
+        ## moved in only if changed: an identical file (bytes) keeps its timestamp
+        import filecmp
+
+        changed = []
         for rel in files:
-            (out / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(tmp / rel, out / rel)
+            dst = out / rel
+            if dst.is_file() and filecmp.cmp(tmp / rel, dst, shallow=False):
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(tmp / rel, dst)
+            changed.append(rel)
+        if changed:
+            logging.info(f"{out}: written/updated: {changed}")
+        logging.info(f"{out}: unchanged: {len(files) - len(changed)} files")
 
     ## stale: the generated kinds of files that are not in this run (not removed)
     stale = sorted(

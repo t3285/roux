@@ -1,5 +1,6 @@
 """`to_pub` (roux/workflow/pub.py): the figures, the analyses and the plan (dry run) on a toy repository."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -499,7 +500,7 @@ def test_to_pub_folder(tmp_path, capsys):
     repo = tmp_path / "proj"
     repo.mkdir()
     (repo / "pyproject.toml").write_text(
-        '[project]\nname = "proj"\ndependencies = [\n    "lib[all]",\n    "other>=1",\n    "keep",\n]\n\n'
+        '[project]\nname = "proj"\ndependencies = [\n    "lib[all]",\n    "keep",\n]\n\n'
         '[tool.uv.sources]\nlib = { path = "../lib", editable = true }\nother = { path = "../other" }\n'
     )
     cfg = dict(
@@ -508,7 +509,6 @@ def test_to_pub_folder(tmp_path, capsys):
         figs={1: {"A": {"script": "a", "plots": ["outputs/v1/a1.pdf"]}}},
         ana_to_sis={"Analysis A": []},
         excel=False,
-        deps_drop="other",
         sources={"lib": "https://example.com/lib"},
         review_stats=False,
         packages=["helpers"],
@@ -550,8 +550,14 @@ def test_to_pub_folder(tmp_path, capsys):
     marker = read_dict(str(repo / "results/latest.yaml"))
     assert marker["pub"] == {"path": str(out), "branch": None, "editable": False}
 
-    ## editable: the local repository, for a test here
+    ## editable: the local repository, for a test here; a rerun moves in only the changed files
+    files = marker["files"]
+    os.utime(out / "scripts/analysis_a/a.py", (1e9, 1e9))
+    os.utime(out / "pyproject.toml", (1e9, 1e9))
     to_pub(input_path=str(repo / "to_pub.cfg"), editable="True")
+    assert (out / "scripts/analysis_a/a.py").stat().st_mtime == 1e9
+    assert (out / "pyproject.toml").stat().st_mtime != 1e9
+    assert read_dict(str(repo / "results/latest.yaml"))["files"] == files
     pyproject = (out / "pyproject.toml").read_text()
     assert f'lib = {{ path = "{lib.resolve()}", editable = true }}' in pyproject
     assert "git =" not in pyproject
@@ -735,6 +741,13 @@ def test_to_review(tmp_path, monkeypatch):
     assert not (review / "plots/stats.yaml").exists()
     assert not (review / "plots/stats_fmt.json").exists()
     assert read_dict(str(review / "plots/fig1/stats.yaml")) == {"n": 3}
+    ## the source data excel: kept if it exists, remade with `force`
+    excel = review / "tables/source_data.xlsx"
+    os.utime(excel, (1e9, 1e9))
+    to_review("to_pub.cfg")
+    assert excel.stat().st_mtime == 1e9
+    to_review("to_pub.cfg", force=True)
+    assert excel.stat().st_mtime != 1e9
 
 
 def test_to_panel_saved_stats(tmp_path):
