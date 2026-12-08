@@ -325,7 +325,7 @@ def _to_pub_script(p: str, outp: str, src_dir_path: str, inline: list = None) ->
         p (str): input path.
         outp (str): output path.
         src_dir_path (str): the root of the source repository, where the packages of `inline` are.
-        inline (list): the local packages (top-level names) whose imports are replaced by the source of the imported functions (and the imports of their module), also inside a `try` block (e.g. with `sys.path.append`).
+        inline (list): the local packages (top-level names) whose imports are replaced by the source of the imported functions and of what they need, each once: the other functions of their module that they use, and the functions of the local imports in their bodies (those imports replaced by `pass`); with the imports of these modules. Also inside a `try` block (e.g. with `sys.path.append`).
 
     Returns:
         outp (str): output path.
@@ -341,42 +341,99 @@ def _to_pub_script(p: str, outp: str, src_dir_path: str, inline: list = None) ->
     lines = text.split("\n")
 
     def is_local(n):
-        return (
-            isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] in inline
-        )
+        if isinstance(n, ast.ImportFrom):
+            return (n.module or "").split(".")[0] in inline
+        if isinstance(n, ast.Import):
+            local = [a.name.split(".")[0] in inline for a in n.names]
+            assert all(local) or not any(local), f"local and other imports: {n.names}"
+            return all(local)
+        return False
 
-    def get_source(n):
-        ## the imported functions and the imports of their module
-        mp = Path(src_dir_path) / (n.module.replace(".", "/") + ".py")
-        mt = mp.read_text()
-        mtree = ast.parse(mt)
-        names = [a.name for a in n.names]
-        defs = {
-            x.name: x
-            for x in mtree.body
-            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        }
-        assert all(k in defs for k in names), (mp, names)
-        ## not the other module-level names (they are not copied)
-        used = {
-            x.id for k in names for x in ast.walk(defs[k]) if isinstance(x, ast.Name)
-        }
-        others = used & (set(defs) - set(names))
-        assert not others, (mp, others)
-        imps = [
-            x
-            for x in mtree.body
-            if isinstance(x, (ast.Import, ast.ImportFrom)) and not is_local(x)
-        ]
+    ## the modules imported with an alias (`import <module> as <alias>`): the alias dropped (`<alias>.f` -> `f`)
+    aliases = {}
+
+    def get_pairs(n, scope):
+        ## the (module, name) of a local import; of `import <module> as <alias>`: the names used as `<alias>.<name>`
+        ## in `scope`
+        if isinstance(n, ast.ImportFrom):
+            return [(n.module, a.name) for a in n.names]
+        pairs = []
+        for a in n.names:
+            assert a.asname, f"`import {a.name}` without an alias: use `as` or `from`"
+            aliases[a.asname] = a.name
+            pairs += [
+                (a.name, k)
+                for k in sorted(
+                    {
+                        x.attr
+                        for x in ast.walk(scope)
+                        if isinstance(x, ast.Attribute)
+                        and isinstance(x.value, ast.Name)
+                        and x.value.id == a.asname
+                    }
+                )
+            ]
+        return pairs
+
+    modules = {}
+
+    def read_module(module):
+        ## a local module: its source, its functions and classes, its (non-local) imports
+        if module not in modules:
+            mp = Path(src_dir_path) / (module.replace(".", "/") + ".py")
+            mt = mp.read_text()
+            mtree = ast.parse(mt)
+            defs = {
+                x.name: x
+                for x in mtree.body
+                if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            }
+            imps = [
+                ast.get_source_segment(mt, x)
+                for x in mtree.body
+                if isinstance(x, (ast.Import, ast.ImportFrom)) and not is_local(x)
+            ]
+            modules[module] = (mp, mt, defs, imps)
+        return modules[module]
+
+    def get_source(pairs):
+        ## the imported functions (`pairs`: (module, name)) and what they need, each once: the other functions of
+        ## their module, and the functions of the local imports in their bodies (those imports replaced by `pass`);
+        ## the imports of their modules first
+        todo, seen, imps, srcs = list(pairs), set(), [], {}
+        while todo:
+            module, name = todo.pop(0)
+            if (module, name) in seen:
+                continue
+            seen.add((module, name))
+            mp, mt, defs, mimps = read_module(module)
+            assert name in defs, (mp, name)
+            d = defs[name]
+            imps += [s for s in mimps if s not in imps]
+            used = {x.id for x in ast.walk(d) if isinstance(x, ast.Name)}
+            todo += [(module, k) for k in sorted(used & (set(defs) - {name}))]
+            nested = [x for x in ast.walk(d) if is_local(x)]
+            todo += [p for x in nested for p in get_pairs(x, d)]
+            src = ast.get_source_segment(mt, d).split("\n")
+            for x in nested:
+                i, j = x.lineno - d.lineno, x.end_lineno - d.lineno
+                src[i : j + 1] = [" " * x.col_offset + "pass"] + [None] * (j - i)
+            srcs.setdefault(module, []).append(
+                "\n".join(s for s in src if s is not None)
+            )
         return "\n".join(
-            [ast.get_source_segment(mt, x) for x in imps]
-            + [f"## from the source: {n.module}"]
-            + [ast.get_source_segment(mt, defs[k]) for k in names]
+            imps
+            + [
+                s
+                for module, l in srcs.items()
+                for s in [f"## from the source: {module}"] + l
+            ]
         )
 
     ## the blocks to replace: (first line, last line, indent, the nodes with the imports)
     blocks = []
-    for n in ast.walk(ast.parse(text)):
+    tree = ast.parse(text)
+    for n in ast.walk(tree):
         if isinstance(n, ast.Try) and any(
             is_local(x) for b in n.body for x in ast.walk(b)
         ):
@@ -391,12 +448,28 @@ def _to_pub_script(p: str, outp: str, src_dir_path: str, inline: list = None) ->
         if not any(o[0] <= b[0] and b[1] <= o[1] and o != b for o in blocks)
     ]
     for start, end, col, nodes in sorted(blocks, key=lambda b: b[0], reverse=True):
-        code = textwrap.indent("\n".join(get_source(n) for n in nodes), " " * col)
+        code = textwrap.indent(
+            get_source([p for n in nodes for p in get_pairs(n, tree)]), " " * col
+        )
         lines[start - 1 : end] = code.split("\n")
     text = "\n".join(lines)
+    for alias in aliases:
+        text = re.sub(rf"(?<![\w.]){re.escape(alias)}\.", "", text)
 
-    ## the edits for the runner
-    text = "\n".join(s for s in text.split("\n") if "get_plot_inputs" not in s)
+    ## the edits for the runner: the statements with `get_plot_inputs` dropped (also if over several lines)
+    lines = text.split("\n")
+    for start, end in sorted(
+        {
+            (x.lineno, x.end_lineno)
+            for x in ast.walk(ast.parse(text))
+            if isinstance(x, ast.stmt)
+            and not hasattr(x, "body")
+            and "get_plot_inputs" in ast.get_source_segment(text, x)
+        },
+        reverse=True,
+    ):
+        del lines[start - 1 : end]
+    text = "\n".join(lines)
     text = re.sub(r"def plot_\(", "def run(", text).replace("kws_plot", "config")
     Path(outp).parent.mkdir(parents=True, exist_ok=True)
     Path(outp).write_text(text)

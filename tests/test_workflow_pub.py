@@ -353,12 +353,61 @@ def test_to_pub_script(tmp_path):
         src_dir_path=str(tmp_path),
     )
     assert "from helpers.mod import f" in (tmp_path / "out/b.py").read_text()
-    ## a function that needs another function of its module (not copied)
+    ## a function that needs another function of its module: both copied
     (tmp_path / "plot.py").write_text(script.replace("import f\n", "import g\n"))
-    with pytest.raises(AssertionError):
+    _to_pub_script(
+        str(tmp_path / "plot.py"),
+        str(tmp_path / "out/c.py"),
+        src_dir_path=str(tmp_path),
+        inline="helpers",
+    )
+    text = (tmp_path / "out/c.py").read_text()
+    compile(text, "c.py", "exec")
+    assert "def g():" in text and "def f(x):" in text
+    ## a local import in a function's body, of a function needing another one: all copied, each once, the
+    ## imports of their modules first; the copies run without the local package
+    (tmp_path / "helpers/other.py").write_text(
+        "import os\n\n\ndef h():\n    from helpers.mod import g, f\n    return g() + f(4)\n"
+    )
+    (tmp_path / "plot.py").write_text("from helpers.other import h\n")
+    _to_pub_script(
+        str(tmp_path / "plot.py"),
+        str(tmp_path / "out/d.py"),
+        src_dir_path=str(tmp_path),
+        inline="helpers",
+    )
+    text = (tmp_path / "out/d.py").read_text()
+    assert "from helpers" not in text
+    assert [text.count(f"def {k}(") for k in "hgf"] == [1, 1, 1]
+    assert text.index("import os") < text.index("def h(")
+    assert text.index("import math") < text.index("def h(")
+    ns = {}
+    exec(compile(text, "d.py", "exec"), ns)
+    assert ns["h"]() == 3.0
+    ## `import <module> as <alias>`: the functions used as `<alias>.<name>` copied, the alias dropped; a
+    ## `get_plot_inputs` call over several lines dropped whole
+    (tmp_path / "plot.py").write_text(
+        "from roux.viz.io import get_plot_inputs\n\n\ndef plot_(plotp=None, data=None, kws_plot=None):\n"
+        "    plotp, data, kws_plot = get_plot_inputs(\n        plotp=plotp, df1=data, kws_plot=kws_plot\n    )\n"
+        "    import helpers.mod as hm\n    return hm.g() + hm.f(9)\n"
+    )
+    _to_pub_script(
+        str(tmp_path / "plot.py"),
+        str(tmp_path / "out/e.py"),
+        src_dir_path=str(tmp_path),
+        inline="helpers",
+    )
+    text = (tmp_path / "out/e.py").read_text()
+    assert "hm." not in text and "import helpers" not in text
+    assert "get_plot_inputs" not in text
+    ns = {}
+    exec(compile(text, "e.py", "exec"), ns)
+    assert ns["run"]() == 4.0
+    with pytest.raises(AssertionError, match="without an alias"):
+        (tmp_path / "plot.py").write_text("import helpers.mod\n")
         _to_pub_script(
             str(tmp_path / "plot.py"),
-            str(tmp_path / "out/c.py"),
+            str(tmp_path / "out/f.py"),
             src_dir_path=str(tmp_path),
             inline="helpers",
         )
