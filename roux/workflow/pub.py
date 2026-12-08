@@ -864,6 +864,7 @@ def to_pub(
     sources=None,
     editable="False",
     git="False",
+    review_stats="True",
     allow_dirty="False",
     dry_run="False",
     force="False",
@@ -878,7 +879,8 @@ def to_pub(
 
     Per analysis, the paper repository holds the scripts (`scripts/<analysis>/<script>.py`), their configs
     (`configs/analyses/<analysis>/<script>.yaml`) and the source data (`data/analyses/<analysis>/<script>.pqt`)
-    of the figure panels, and `configs/analyses.yaml` (`{analysis name: [script names]}`). With `git`, nothing is
+    of the figure panels, and `configs/analyses.yaml` (`{analysis label: [script names]}`, the labels as the folder
+    names e.g. `analysis_a`). With `git`, nothing is
     committed: the git commands are printed.
 
     Usage:
@@ -918,6 +920,7 @@ def to_pub(
         sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, at the commits of the local repositories (the `path` of each in the repository's `[tool.uv.sources]`), see `_to_pub_pyproject`.
         editable (bool): `sources` as the local repositories (absolute paths, editable), to test the paper repository here (not to publish).
         git (bool): the paper repository is a worktree of the repository (checked; the git commands printed).
+        review_stats (bool): the review's `stats.yaml` and `stats_fmt.json`, see `to_review`.
         allow_dirty (bool): allow the modified tracked files in the repository.
         dry_run (bool): only list the actions.
         force (bool): remake the outputs that exist.
@@ -925,8 +928,9 @@ def to_pub(
     Requirements:
         git>=2.42 (`worktree add --orphan`), with `git`.
     """
-    editable, git, allow_dirty, dry_run, force = [
-        read_cli_pm(x) for x in [editable, git, allow_dirty, dry_run, force]
+    editable, git, review_stats, allow_dirty, dry_run, force = [
+        read_cli_pm(x)
+        for x in [editable, git, review_stats, allow_dirty, dry_run, force]
     ]
 
     ## params file
@@ -1019,6 +1023,7 @@ def to_pub(
         cols_desc=cols_desc,
         excel=excel,
         force=force,
+        review_stats=review_stats,
     )
 
     ## the paper repository: written to a temporary directory, then moved in (the other files are kept)
@@ -1046,7 +1051,9 @@ def to_pub(
             shutil.copy2(f"{x['review path']}/config.yaml", put(x["config path"]))
             shutil.copy2(f"{x['review path']}/data.pqt", put(x["data path"]))
         to_dict(
-            df.groupby("analysis name", sort=False)["script label"].agg(list).to_dict(),
+            df.groupby("analysis label", sort=False)["script label"]
+            .agg(list)
+            .to_dict(),
             str(put("configs/analyses.yaml")),
         )
         for s, d in (copy or {}).items():

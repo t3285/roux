@@ -446,7 +446,7 @@ def test_to_pub(tmp_path, caplog, capsys):
         if p.is_file() and ".git" != p.name
     ) == sorted(pub_files)
     assert read_dict(str(out / "configs/analyses.yaml")) == {
-        "Analysis A": ["a_1", "a_2"]
+        "analysis_a": ["a_1", "a_2"]
     }
     script = (out / "scripts/analysis_a/a_1.py").read_text()
     assert "def run(" in script and "get_plot_inputs" not in script
@@ -510,6 +510,7 @@ def test_to_pub_folder(tmp_path, capsys):
         excel=False,
         deps_drop="other",
         sources={"lib": "https://example.com/lib"},
+        review_stats=False,
     )
     (repo / "to_pub.cfg").write_text(yaml.safe_dump(cfg, sort_keys=False))
     _git(repo, "init", "-q")
@@ -521,7 +522,10 @@ def test_to_pub_folder(tmp_path, capsys):
     out = repo / "results/latest/repo"
     assert not (out / ".git").exists() and "git -C" not in capsys.readouterr().out
     assert (out / "scripts/analysis_a/a.py").exists()
-    assert read_dict(str(out / "configs/analyses.yaml")) == {"Analysis A": ["a"]}
+    ## without the review-level stats (review_stats); those of each plot kept
+    assert not (repo / "results/latest/plots/stats.yaml").exists()
+    assert (repo / "results/latest/plots/fig1/stats.yaml").exists()
+    assert read_dict(str(out / "configs/analyses.yaml")) == {"analysis_a": ["a"]}
     pyproject = (out / "pyproject.toml").read_text()
     assert '"lib[all]",' in pyproject and '"keep",' in pyproject
     assert "other" not in pyproject and "../lib" not in pyproject
