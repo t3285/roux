@@ -54,6 +54,70 @@ def test_read_figs(tmp_path):
     assert df["exists"].all()
 
 
+def test_read_figs_labels(tmp_path):
+    """The labels (optional): the titles' columns, and the plots' script names from `labels`."""
+    import copy
+
+    from roux.workflow.pub import _pub_plan, drop_assets, get_panels, read_figs
+
+    _touch_plots(tmp_path)
+    kws = dict(
+        tag="v2", tag_pattern=r"(?<=outputs/)v\d+(?=/)", input_path=str(tmp_path)
+    )
+    ## without labels: the table as before (no titles' columns)
+    assert not {"fig title", "panel title", "plot title"} & set(
+        read_figs(FIGS, **kws).columns
+    )
+    figs = copy.deepcopy(FIGS)
+    figs[1]["label"] = "Pancancer survey"
+    figs[1]["D"].update(
+        label="Robustness", labels=[r"$\mathit{UGT2A1}$ expression", None]
+    )
+    figs["S2"]["labels"] = ["Samples $>$0.5", "Other"]
+    df = read_figs(figs, **kws).set_index("fig")
+    ## a label -> the script name (`label_to_name`); none: `script` as before
+    assert df["script label"].tolist() == [
+        "a",
+        "ugt2a1_expression",
+        "b_2",
+        "q",
+        "samples_gt_0_5",
+        "other",
+    ]
+    assert (
+        df.loc["1C", "fig title"] == "Pancancer survey"
+        and df.loc["2", "fig title"] is None
+    )
+    assert (
+        df.loc["1D1", "panel title"] == "Robustness"
+        and df.loc["1C", "panel title"] is None
+    )
+    assert (
+        df.loc["1D1", "plot title"] == r"$\mathit{UGT2A1}$ expression"
+        and df.loc["1D2", "plot title"] is None
+    )
+    ## the analyses by the main figures' ids: the main figure's label (none: fig<id>), its folder the name cleaned
+    plan = _pub_plan(df.reset_index(), {1: [2], 2: []}, "results/v2").set_index("fig")
+    assert plan.loc["1C", "analysis name"] == "Pancancer survey"
+    assert plan.loc["1C", "script path"] == "scripts/pancancer_survey/a.py"
+    assert plan.loc["S21", "analysis name"] == "Pancancer survey"
+    assert (
+        plan.loc["2", "analysis name"] == "fig2"
+        and plan.loc["2", "analysis label"] == "fig2"
+    )
+    with pytest.raises(AssertionError, match="not both"):
+        _pub_plan(df.reset_index(), {1: [2], "B": []}, "results/v2")
+    ## the labels kept by drop_assets (`labels` filtered as the plots), skipped by get_panels
+    figs[1]["D"]["plots"][1] = "to_docs/assets/x.svg"
+    out = drop_assets(figs)
+    assert out[1]["label"] == "Pancancer survey"
+    assert out[1]["D"]["labels"] == [r"$\mathit{UGT2A1}$ expression"]
+    assert drop_assets({3: {"label": "x", "A": {"plots": ["a.svg"]}}}) == {}
+    cfg = tmp_path / "to_pub.cfg"
+    cfg.write_text(__import__("yaml").safe_dump({"figs": figs}))
+    assert list(get_panels("v2", str(cfg))) == ["1C", "1D", "2A", "S2"]
+
+
 def test_read_figs_checks(tmp_path):
     from roux.workflow.pub import read_figs
 

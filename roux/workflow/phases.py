@@ -201,6 +201,7 @@ def read_panels(path: Path) -> dict:
         ]
         for k, v in figs.items()
         for p in (v if has_panels(v) else [None])
+        if p is None or isinstance(v[p], dict)  ## not a figure's `label`
     }
 
 
@@ -1604,11 +1605,21 @@ def run_workflow(argv: list | None = None):
         return
     if args.figs_editor:
         from roux.workflow.figs_layout import HTML_PATH, to_layout_html_file
+        from roux.workflow.pub import read_pub_cfg
+
+        ## the default titles: the labels of the figs_path (its `${tag}`: the version of the git tag)
+        figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
+        figs = (
+            read_pub_cfg(figs_path, tag=get_version()).get("figs")
+            if figs_path.exists()
+            else None
+        )
 
         print(
             to_layout_html_file(
                 args.layout or cfg.get("figs_layout_path", "to_docs/figs_layout.yaml"),
                 args.html or HTML_PATH,
+                figs=figs,
             )
         )
         return

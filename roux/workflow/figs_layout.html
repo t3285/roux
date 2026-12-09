@@ -30,6 +30,7 @@ body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#e9e9e9;font-siz
 .ptl .pid{color:#555}.ptl .pt{flex:1;text-align:center;cursor:text;pointer-events:auto}
 .lab{left:0}.ttl{left:0;right:0;text-align:center}
 .lab.dup{color:#b00020;font-weight:bold}
+.dflt{color:#888;font-style:italic}
 [contenteditable=true]{outline:2px solid #1a73e8;background:#fff;cursor:text;user-select:text;min-width:1em}
 .h{position:absolute;width:9px;height:9px;background:#fff;border:1.5px solid #1a73e8;z-index:5}
 .h[data-d=nw]{left:-5px;top:-5px;cursor:nwse-resize}.h[data-d=se]{right:-5px;bottom:-5px;cursor:nwse-resize}
@@ -73,18 +74,27 @@ body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#e9e9e9;font-siz
 <tr><td>Enter</td><td>edit the title of the selected panel</td></tr>
 <tr><td>Ctrl+S</td><td>save</td></tr></table>
 <b>Boxes</b>: one per plot, its id the panel and the plot's number (C1, C2; one plot: F), as the review files; double-click a box's title (the plot's) or the line above (the panel's id and title).<br>
+<b>Titles</b>: by default the labels of to_pub.cfg (grey, italic; not saved); a title typed here overrides it (saved);
+empty: back to the label; <code>-</code>: no title (saved as <code>title: ""</code>).<br>
 <b>Marks</b>: red id: duplicate, dashed box: an invalid id (neither saved); orange outline: overlaps;
 dotted pink outline: closer than the min gap (a warning in the figures).<br>
 <b>Figures</b>: each plot is fitted to its box (the box: the outer limit of everything it draws, tick labels included);
 <code>--force-layout</code>: the plots' own margins in the boxes.
 <br><button id="helpclose">Close</button></div>
 <script id="cfg" type="application/json">__CFG__</script>
+<script id="defaults" type="application/json">__DEFAULTS__</script>
 <script>
 "use strict";
 const LAYOUT_PATH = __LAYOUT_PATH__, HTML_PATH = __HTML_PATH__, HEADER = __HEADER__;
 const SIZE = __SIZE__, MIN_GAP = __MIN_GAP__, TITLE_ROOM = __TITLE_ROOM__;  // as roux/workflow/figs_layout.py
 const FONT_PT = 10, LABEL_GAP = 0.05, PANEL_TITLE_LINE = 1.3, MIN = 0.2, TOL_PX = 6;  // as roux/workflow/figs.py
 const ID = /^([A-Za-z]+?)(\d*)$/;  // a box's id: the panel and the plot's number (C2), or the panel (F)
+// the default titles: the labels of to_pub.cfg ({figure: {ptitles: {panel: label}, titles: {box id: label}}}; python's
+// get_title_defaults). A title: null (not set: the default), '' (no title) or a text (saved)
+const DEFAULTS = typeof document === 'undefined' ? {} : JSON.parse(document.getElementById('defaults').textContent || '{}');
+const dflt = (fid, k, key) => (((DEFAULTS[fid] || {})[k === 'ptitle' ? 'ptitles' : 'titles']) || {})[key] || '';
+const toStored = (v, d) => v === '-' ? '' : (!v || v === d) ? null : v;  // an edited text -> the title saved
+const editVal = (t, d) => t === '' ? '-' : (t ?? d ?? '');  // a title -> the text to edit
 
 // ---- geometry (pure functions; rects [x, y, w, h] in inches from the top-left) ----
 const r2 = v => Math.round(v * 100) / 100;
@@ -171,9 +181,9 @@ function fromNested(raw) {  // as get_layout + get_editor_model (roux/workflow/f
     const fig = f || {}, size = (fig.size || size0).map(Number), boxes = [], ptitles = {};
     for (const [pid, p] of Object.entries(fig)) { if (pid === 'size') continue;
       const panel = p && typeof p === 'object' && !Array.isArray(p) ? p : {}, plots = panel.plots || [];
-      if (panel.title) ptitles[pid] = String(panel.title);
+      if (panel.title != null) ptitles[pid] = String(panel.title);
       plots.forEach((x, k) => { const o = x && typeof x === 'object' && !Array.isArray(x) ? x : {};  // e.g. a path pasted from to_pub.cfg
-        boxes.push({id: plots.length === 1 ? pid : `${pid}${k + 1}`, title: o.title ? String(o.title) : '', rect: o.rect ? o.rect.map(Number) : null}) }) }
+        boxes.push({id: plots.length === 1 ? pid : `${pid}${k + 1}`, title: o.title != null ? String(o.title) : null, rect: o.rect ? o.rect.map(Number) : null}) }) }
     const todo = boxes.filter(b => !b.rect);
     autoRects(todo.length, size, c.min_gap).forEach((r, i) => todo[i].rect = r);
     c.figs[String(fid)] = {size, panels: boxes, ptitles};
@@ -210,7 +220,7 @@ function normCfg(c) {  // the editor's model: as is (python's get_editor_model, 
   c = flat ? c : fromNested(resolveRefs(c));
   c.units ||= 'in'; c.min_gap = Number(c.min_gap); if (!(c.min_gap >= 0)) c.min_gap = MIN_GAP; c.size = (c.size || SIZE).map(Number);
   for (const fig of Object.values(c.figs)) { fig.size = fig.size.map(Number); fig.panels ||= []; fig.ptitles ||= {};
-    for (const p of fig.panels) { p.id = p.id == null ? '' : String(p.id); p.title = p.title == null ? '' : String(p.title); p.rect = p.rect.map(Number) } }
+    for (const p of fig.panels) { p.id = p.id == null ? '' : String(p.id); p.title = p.title == null ? null : String(p.title); p.rect = p.rect.map(Number) } }
   return c;
 }
 function toYaml(c) {  // the config's yaml (as to_yaml, roux/workflow/figs_layout.py): the defaults left out
@@ -222,9 +232,9 @@ function toYaml(c) {  // the config's yaml (as to_yaml, roux/workflow/figs_layou
     if (nums(fig.size) !== nums(size0)) s += `    size: ${nums(fig.size)}\n`;
     for (const [pid, bs] of Object.entries(toNested(fig))) {
       s += `    ${key(pid)}:\n`;
-      if ((fig.ptitles || {})[pid]) s += `      title: ${q(fig.ptitles[pid])}\n`;
+      if ((fig.ptitles || {})[pid] != null) s += `      title: ${q(fig.ptitles[pid])}\n`;
       s += '      plots:' + (bs.length ? '\n' : ' []\n');
-      for (const b of bs) { s += `      - rect: ${nums(b.rect)}\n`; if (b.title) s += `        title: ${q(b.title)}\n` }
+      for (const b of bs) { s += `      - rect: ${nums(b.rect)}\n`; if (b.title != null) s += `        title: ${q(b.title)}\n` }
     }
   }
   return s;
@@ -315,7 +325,8 @@ function render() {
       const el = document.createElement('div'), s = fid === sel.fid && sel.ids.has(i);
       el.className = 'panel' + (s ? ' sel' : '') + (ovl.has(i) ? ' ovl' : close.has(i) ? ' close' : '') + (ID.test(p.id) ? '' : ' noid'); el.dataset.i = i;
       const lab = document.createElement('div'); lab.className = 'lab' + (dups.has(p.id) ? ' dup' : ''); lab.dataset.k = 'id'; lab.textContent = p.id || ' ';
-      const ttl = document.createElement('div'); ttl.className = 'ttl'; ttl.dataset.k = 'title'; ttl.textContent = p.title || ' ';
+      const d = dflt(fid, 'title', p.id), ttl = document.createElement('div'); ttl.className = 'ttl' + (p.title == null && d ? ' dflt' : ''); ttl.dataset.k = 'title';
+      ttl.textContent = (p.title ?? d) || ' '; if (p.title == null && d) ttl.title = 'the plot\'s label in to_pub.cfg (double-click to override)';
       for (const t of [lab, ttl]) t.style.marginBottom = LABEL_GAP * z + 'px';
       const bx = document.createElement('div'); bx.className = 'box';
       const dm = document.createElement('div'); dm.className = 'dims';
@@ -343,7 +354,9 @@ function renderPanelTitles(page, f, z) {  // per panel: its id (left) and title 
     Object.assign(el.style, {left: x * z + 'px', width: w * z + 'px', top: bottom * z + 'px'});
     el.innerHTML = '<span class="pid"></span><span class="pt" data-k="ptitle"></span>';
     el.querySelector('.pid').textContent = pid;
-    const t = el.querySelector('.pt'); t.dataset.panel = pid; t.textContent = f.ptitles[pid] || ' '; t.title = 'the panel\'s title (double-click)';
+    const t = el.querySelector('.pt'), d = dflt(page.dataset.fid, 'ptitle', pid), dt = f.ptitles[pid] == null && d; t.dataset.panel = pid;
+    t.textContent = (f.ptitles[pid] ?? d) || ' '; t.title = dt ? 'the panel\'s label in to_pub.cfg (double-click to override)' : 'the panel\'s title (double-click)';
+    if (dt) t.classList.add('dflt');
     page.appendChild(el);
   }
 }
@@ -434,7 +447,8 @@ document.addEventListener('dblclick', e => {
   editText(t, fid, i);
 });
 function editText(t, fid, i) {
-  const k = t.dataset.k, old = k === 'fid' ? fid : k === 'ptitle' ? cfg.figs[fid].ptitles[t.dataset.panel] || '' : cfg.figs[fid].panels[i][k];
+  const k = t.dataset.k, old = k === 'fid' ? fid : k === 'ptitle' ? editVal(cfg.figs[fid].ptitles[t.dataset.panel], dflt(fid, k, t.dataset.panel))
+    : k === 'title' ? editVal(cfg.figs[fid].panels[i].title, dflt(fid, k, cfg.figs[fid].panels[i].id)) : cfg.figs[fid].panels[i][k];
   if (k === 'ptitle') i = t.dataset.panel;  // a panel's title: keyed by the panel
   t.textContent = old; t.contentEditable = 'true'; editing = {t, k, fid, i, old}; t.focus();
   const r = document.createRange(); r.selectNodeContents(t); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
@@ -448,7 +462,8 @@ function setText(k, fid, i, v, old) {
     if (!v || v in cfg.figs) { status(v ? `figure ${v} exists` : 'the figure number is empty', true); return render() }
     return change(() => { cfg.figs = Object.fromEntries(Object.entries(cfg.figs).map(([a, b]) => [a === fid ? v : a, b])); sel.fid = v });
   }
-  if (k === 'ptitle') return change(() => { const pt = cfg.figs[fid].ptitles; if (v) pt[i] = v; else delete pt[i] });  // i: the panel
+  if (k === 'ptitle') return change(() => { const pt = cfg.figs[fid].ptitles, t = toStored(v, dflt(fid, k, i)); if (t === null) delete pt[i]; else pt[i] = t });  // i: the panel
+  if (k === 'title') return change(() => { const p = cfg.figs[fid].panels[i]; p.title = toStored(v, dflt(fid, k, p.id)) });
   change(() => { cfg.figs[fid].panels[i][k] = v });
   if (k === 'id' && v && !ID.test(v)) status(`id ${v}: a panel and its plot's number (C2), or a panel (F) (not saved like this)`, true);
   if (k === 'id' && v && cfg.figs[fid].panels.some((p, j) => j !== i && p.id === v)) status(`duplicate id ${v}: change one (not saved like this)`, true);
@@ -505,15 +520,17 @@ function renderSide() {
   h.textContent = n === 1 ? 'Plot' : n ? `${n} plots` : `Figure ${sel.fid}`; s.appendChild(h);
   if (n === 1) {
     const i = [...sel.ids][0], p = f.panels[i], panel = ((p.id || '').match(ID) || [])[1];
-    s.append(txt('id', p.id, v => setText('id', sel.fid, i, v, p.id), 'e.g. C2, F'), txt('plot title', p.title, v => setText('title', sel.fid, i, v, p.title), 'none'));
-    if (panel) s.append(txt(`panel ${panel} title`, f.ptitles[panel], v => setText('ptitle', sel.fid, panel, v, f.ptitles[panel] || ''), 'none'));
+    const ph = d => d ? `${d} (to_pub.cfg)` : 'none', dt = dflt(sel.fid, 'title', p.id), dp = panel ? dflt(sel.fid, 'ptitle', panel) : '';
+    s.append(txt('id', p.id, v => setText('id', sel.fid, i, v, p.id), 'e.g. C2, F'),
+      txt('plot title', p.title === '' ? '-' : p.title, v => setText('title', sel.fid, i, v, editVal(p.title, dt)), ph(dt)));
+    if (panel) s.append(txt(`panel ${panel} title`, f.ptitles[panel] === '' ? '-' : f.ptitles[panel], v => setText('ptitle', sel.fid, panel, v, editVal(f.ptitles[panel], dp)), ph(dp)));
     const setR = (k, v) => change(() => { const r = [...p.rect]; r[k] = v;
       if (k > 1) r[k] = clamp(v, MIN, [W, H][k - 2] - r[k - 2]); else r[k] = clamp(v, 0, [W, H][k] - r[k + 2]); p.rect = r.map(r2) });
     ['x', 'y', 'width', 'height'].forEach((l, k) => s.appendChild(num(l + ' (in)', p.rect[k], v => setR(k, v))));
     if (panel) { const r = document.createElement('div'); r.className = 'row';
       r.appendChild(btn(`Add plot to ${panel}`, () => { const [x, y, w, hh] = p.rect;
         change(() => { const id = nextId(f, panel), nw = Math.min(w, W);
-          f.panels.push({id, title: '', rect: moveGroup([[Math.min(x, W - nw), y, nw, Math.min(hh, H)]], w + (cfg.min_gap ?? MIN_GAP), 0, W, H, {free: true}).rects[0]});
+          f.panels.push({id, title: null, rect: moveGroup([[Math.min(x, W - nw), y, nw, Math.min(hh, H)]], w + (cfg.min_gap ?? MIN_GAP), 0, W, H, {free: true}).rects[0]});
           sel.ids = new Set([f.panels.length - 1]) }) }, 'a box for its next plot (the boxes numbered)'));
       s.appendChild(r) }
     const hint = document.createElement('p'); hint.className = 'hint';
@@ -540,7 +557,7 @@ function renderSide() {
   s.append(num('width (in)', W, v => setSize(0, v), 0.1), num('height (in)', H, v => setSize(1, v), 0.1));
   const r = document.createElement('div'); r.className = 'row';
   r.append(btn('Add panel', () => { const [w, h] = [Math.min(2, W), Math.min(2, H)];
-    change(() => { f.panels.push({id: nextId(f), title: '', rect: [r2((W - w) / 2), r2((H - h) / 2), w, h]}); sel.ids = new Set([f.panels.length - 1]) }) }, 'a new panel (the next free letter), with a box for its plot'),
+    change(() => { f.panels.push({id: nextId(f), title: null, rect: [r2((W - w) / 2), r2((H - h) / 2), w, h]}); sel.ids = new Set([f.panels.length - 1]) }) }, 'a new panel (the next free letter), with a box for its plot'),
     btn('Delete figure', () => { if (confirm(`Delete figure ${sel.fid} and its ${f.panels.length} boxes?`)) change(() => { delete cfg.figs[sel.fid]; fixSel() }) }));
   s.appendChild(r);
   const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = 'Help: the keys and the mouse.'; s.appendChild(hint);

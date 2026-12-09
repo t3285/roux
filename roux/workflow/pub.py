@@ -21,14 +21,18 @@ def _get_scripts(x: dict, label: str) -> list:
     The script names of a panel, one per plot.
 
     Parameters:
-        x (dict): `{script: (optional), plots: [...]}`; `script` is a name (`<name>_<plot i>` if several plots), a list (one per plot) or missing (the base names of the plot files).
+        x (dict): `{labels: (optional), script: (optional), plots: [...]}`; a plot's name: its label (`labels`, one per
+            plot, `_get_labels`) cleaned into a name (`roux.lib.str.label_to_name`); without a label, `script`: a name
+            (`<name>_<plot i>` if several plots), a list (one per plot) or missing (the base names of the plot files).
         label (str): of the panel, for the messages.
 
     Returns:
         names (list): one per plot.
     """
+    from roux.lib.str import label_to_name
+
     assert isinstance(x, dict) and isinstance(x.get("plots"), list), (
-        f"{label}: expected {{script: (optional), plots: [...]}}, got: {x}"
+        f"{label}: expected {{labels/script: (optional), plots: [...]}}, got: {x}"
     )
     ps, s = x["plots"], x.get("script")
     if s is None:
@@ -36,7 +40,29 @@ def _get_scripts(x: dict, label: str) -> list:
     elif isinstance(s, str):
         s = [s] if len(ps) == 1 else [f"{s}_{i}" for i in range(1, len(ps) + 1)]
     assert len(s) == len(ps), f"{label}: {len(s)} scripts for {len(ps)} plots"
-    return s
+    return [
+        b if t is None else label_to_name(t) for t, b in zip(_get_labels(x, label), s)
+    ]
+
+
+def _get_labels(x: dict, label: str) -> list:
+    """
+    The text labels of a panel's plots (`labels`, one per plot, parallel to `plots`; optional: None per plot).
+
+    Parameters:
+        x (dict): `{labels: (optional), plots: [...]}`.
+        label (str): of the panel, for the messages.
+
+    Returns:
+        labels (list): one per plot (None: no label).
+    """
+    ls = x.get("labels")
+    if ls is None:
+        return [None] * len(x["plots"])
+    assert isinstance(ls, list) and len(ls) == len(x["plots"]), (
+        f"{label}: `labels` a list, one per plot ({len(x['plots'])}), got: {ls}"
+    )
+    return [None if t is None else str(t) for t in ls]
 
 
 def read_figs(
@@ -50,7 +76,7 @@ def read_figs(
     The plots of the figures, with their ids and the names of their scripts.
 
     Parameters:
-        figs (dict): `{fig: {panel: {script, plots}}}`, or `{fig: {script, plots}}` for a figure without panels (its plots are numbered as panels). See `_get_scripts` for `script`.
+        figs (dict): `{fig: {label, panel: {label, labels, script, plots}}}`, or `{fig: {label, labels, script, plots}}` for a figure without panels (its plots are numbered as panels); the labels (texts, e.g. the titles) optional. See `_get_scripts` for the script names (from `labels`, else `script`).
         tag (str): the version of the outputs: replaces the matches of `tag_pattern` in the plot paths.
         tag_pattern (str): regular expression of the version in the plot paths e.g. `(?<=outputs/)v\\d+(?=/)`; without it, the paths are kept.
         input_path (str): the root of the repository; the plot paths are relative to it.
@@ -62,6 +88,8 @@ def read_figs(
             `input path` (the plot path without suffix),
             `script label`, `fig i`, `panel i`, `plot i` (blank if single),
             `plot label` (e.g. `FIG1C plot1`),
+            `fig title`, `panel title`, `plot title` (the `label` of the figure and of the panel, the plot's of
+            `labels`; None if not set; a column only if a label is set),
             `exists`.
 
     Usage:
@@ -75,6 +103,13 @@ def read_figs(
                 script: counts_per_sample
                 plots:
                     - outputs/v1/b/dists_samples
+            2:
+                label: Implications
+                A:
+                    label: Robustness
+                    labels: [$\\mathit{UGT2A1}$ expression]  ## its script: ugt2a1_expression
+                    plots:
+                        - outputs/v1/c/expr.pdf
     """
     import pandas as pd
 
@@ -84,29 +119,58 @@ def read_figs(
             continue
         figi = str(figi)
         assert isinstance(panels, dict), f"{figi}: expected a mapping, got: {panels}"
+        fig_title = None if panels.get("label") is None else str(panels["label"])
         if "plots" in panels:
             ## a figure without panels: its plots are numbered as panels
             rows += [
-                dict(figi=figi, paneli=str(j), ploti="1", plot=p, script=s)
-                for j, (p, s) in enumerate(
-                    zip(panels["plots"], _get_scripts(panels, figi)), 1
+                dict(
+                    figi=figi,
+                    paneli=str(j),
+                    ploti="1",
+                    plot=p,
+                    script=s,
+                    fig_title=fig_title,
+                    panel_title=None,
+                    plot_title=t,
+                )
+                for j, (p, s, t) in enumerate(
+                    zip(
+                        panels["plots"],
+                        _get_scripts(panels, figi),
+                        _get_labels(panels, figi),
+                    ),
+                    1,
                 )
             ]
             continue
         for paneli, x in panels.items():
-            if x is None:
+            if x is None or paneli == "label":
                 continue
             scripts = _get_scripts(x, f"{figi}{paneli}")
+            panel_title = None if x.get("label") is None else str(x["label"])
             rows += [
-                dict(figi=figi, paneli=str(paneli), ploti=str(j), plot=p, script=s)
-                for j, (p, s) in enumerate(zip(x["plots"], scripts), 1)
+                dict(
+                    figi=figi,
+                    paneli=str(paneli),
+                    ploti=str(j),
+                    plot=p,
+                    script=s,
+                    fig_title=fig_title,
+                    panel_title=panel_title,
+                    plot_title=t,
+                )
+                for j, (p, s, t) in enumerate(
+                    zip(x["plots"], scripts, _get_labels(x, f"{figi}{paneli}")), 1
+                )
             ]
 
     ## unique script names (the files of the paper repository), before anything is read or written
     names = [r["script"] for r in rows]
     dups = sorted({n for n in names if names.count(n) > 1})
     if dups:
-        raise ValueError(f"script names not unique (set `script` in `figs`): {dups}")
+        raise ValueError(
+            f"script names not unique (set `labels` or `script` in `figs`): {dups}"
+        )
 
     for r in rows:
         p = r["plot"]
@@ -133,6 +197,9 @@ def read_figs(
                 "fig i": r["figi"],
                 "panel i": r["paneli"],
                 "plot i": r["ploti"],
+                "fig title": r["fig_title"],
+                "panel title": r["panel_title"],
+                "plot title": r["plot_title"],
                 "exists": r["exists"],
             }
             for r in rows
@@ -144,8 +211,17 @@ def read_figs(
             "fig i",
             "panel i",
             "plot i",
+            "fig title",
+            "panel title",
+            "plot title",
             "exists",
         ],
+    )
+    ## the labels' columns: only if a label is set (a `figs` without labels: the table as before)
+    df = df.drop(
+        columns=[
+            c for c in ["fig title", "panel title", "plot title"] if df[c].isna().all()
+        ]
     )
     if len(df) == 0:
         return df.assign(**{"plot label": []})
@@ -183,19 +259,35 @@ def read_figs(
     return df
 
 
-def _get_analyses(ana_to_sis: dict) -> dict:
+def _is_ana_by_ids(ana_to_sis: dict) -> bool:
+    """Whether `ana_to_sis` is keyed by the main figures' ids (`{1: [...], 2: [...]}`), not by the analyses' names."""
+    by_ids = [
+        isinstance(k, int) or bool(re.fullmatch(r"\d+", str(k))) for k in ana_to_sis
+    ]
+    assert all(by_ids) or not any(by_ids), (
+        f"`ana_to_sis`: keyed by the main figures' ids or by the analyses' names, not both: {list(ana_to_sis)}"
+    )
+    return bool(by_ids) and all(by_ids)
+
+
+def _get_analyses(ana_to_sis: dict, fig_titles: dict | None = None) -> dict:
     """
     The analysis of each figure: the i-th analysis has the main figure i, its SI figures and its other figures.
 
     Parameters:
-        ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures. A number `n` is the SI figure `S<n>`; a string is the figure id as is (e.g. of a response letter's figure).
+        ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures; or `{main figure id: [...]}` (`_is_ana_by_ids`): the analysis name, the main figure's label (`fig_titles`; none: `fig<id>`). A number `n` is the SI figure `S<n>`; a string is the figure id as is (e.g. of a response letter's figure).
+        fig_titles (dict): `{fig i: its label}` (the `fig title` of `read_figs`), for `ana_to_sis` by ids.
 
     Returns:
         fig_to_ana (dict): `{fig i: analysis name}` e.g. `{'1': 'Analysis A', 'S1': 'Analysis A', 'R2': 'Analysis A'}`.
     """
+    by_ids = _is_ana_by_ids(ana_to_sis)
     fig_to_ana = {}
     for i, (name, sis) in enumerate(ana_to_sis.items(), 1):
-        for k in [str(i)] + [s if isinstance(s, str) else f"S{s}" for s in (sis or [])]:
+        main = str(name) if by_ids else str(i)
+        if by_ids:
+            name = (fig_titles or {}).get(main) or f"fig{main}"
+        for k in [main] + [s if isinstance(s, str) else f"S{s}" for s in (sis or [])]:
             assert k not in fig_to_ana, f"figure {k} in two analyses"
             fig_to_ana[k] = name
     return fig_to_ana
@@ -211,18 +303,33 @@ def _pub_plan(df_figs, ana_to_sis: dict, review_path: str):
         review_path (str): the review files in the source repository (e.g. `results/latest`).
 
     Returns:
-        df (DataFrame): `df_figs` with `analysis name`, `analysis label` and the output paths
+        df (DataFrame): `df_figs` with `analysis name`, `analysis label` (its folder: with `ana_to_sis` by the main
+            figures' ids, the name cleaned by `roux.lib.str.label_to_name`) and the output paths
             (`review path`: `<review_path>/plots/fig<id>`, the saved plot's directory; `script path`, `config path`,
             `data path`: relative to `pub_path`).
     """
     from roux.lib.sys import to_path
 
-    fig_to_ana = _get_analyses(ana_to_sis)
+    from roux.lib.str import label_to_name
+
+    fig_titles = (
+        df_figs.dropna(subset=["fig title"])
+        .drop_duplicates("fig i")
+        .set_index("fig i")["fig title"]
+        .to_dict()
+        if "fig title" in df_figs
+        else {}
+    )
+    fig_to_ana = _get_analyses(ana_to_sis, fig_titles)
     missing = sorted(set(df_figs["fig i"]) - set(fig_to_ana))
     assert not missing, f"figures without an analysis (`ana_to_sis`): {missing}"
     df = df_figs.copy()
     df["analysis name"] = df["fig i"].map(fig_to_ana)
-    df["analysis label"] = df["analysis name"].str.lower().apply(to_path)
+    df["analysis label"] = (
+        df["analysis name"].apply(label_to_name)
+        if _is_ana_by_ids(ana_to_sis)
+        else df["analysis name"].str.lower().apply(to_path)
+    )
     df["review path"] = df["fig"].apply(lambda s: f"{review_path}/plots/fig{s}")
     for k, d, ext in [
         ("script", "scripts", "py"),
@@ -685,14 +792,17 @@ def drop_assets(figs: dict) -> dict:
             keep = [not is_asset(p) for p in v["plots"] or []]
             if any(keep):
                 out[k] = {**v, "plots": [p for p, b in zip(v["plots"], keep) if b]}
-                if isinstance(v.get("script"), list) and len(v["script"]) == len(
-                    keep
-                ):  ## a script per plot
-                    out[k]["script"] = [s for s, b in zip(v["script"], keep) if b]
+                for key in ["script", "labels"]:  ## a script, a label per plot
+                    if isinstance(v.get(key), list) and len(v[key]) == len(keep):
+                        out[k][key] = [s for s, b in zip(v[key], keep) if b]
         elif isinstance(v, dict):
             v = drop_assets(v)
-            if v:
+            if any(
+                isinstance(x, dict) for x in v.values()
+            ):  ## a figure with panels left (not only its label)
                 out[k] = v
+        elif v is not None:
+            out[k] = v  ## e.g. a figure's `label`
     return out
 
 
@@ -752,4 +862,5 @@ def get_panels(version, cfg_path: str = "to_pub.cfg") -> dict:
         f"{fig}{p}": v["plots"]
         for fig, d in figs.items()
         for p, v in ({"": d} if "plots" in d else d).items()
+        if isinstance(v, dict)  ## not a figure's `label`
     }
