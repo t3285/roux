@@ -1356,6 +1356,16 @@ def run_phase(cfg: dict, args) -> None:
         print(f"review: {out.relative_to(ROOT)}/plots/")
 
 
+def exit_figs_failed(failed: list) -> None:
+    """After all the figures (`--figs`): exit 1 if a plot was not drawn or an edit failed (`failed`, from
+    `compose_figs`; the figures saved with those areas blank or unedited); the warnings stay warnings."""
+    if failed:
+        sys.exit(
+            f"error: --figs: {len(failed)} plot(s) not drawn or edit(s) failed (the figures saved with those areas "
+            "blank or unedited):" + "".join(f"\n  - {s}" for s in failed)
+        )
+
+
 def run_workflow(argv: list | None = None):
     """
     Run the notebook workflow laid out in `workflow.yaml` (from the repository root; `roux run-workflow --help`).
@@ -1698,6 +1708,7 @@ def run_workflow(argv: list | None = None):
             from roux.workflow.figs import compose_figs
 
             check_figs_review(tag)
+            failed = []
             for p in compose_figs(
                 cfg,
                 figs,
@@ -1705,8 +1716,10 @@ def run_workflow(argv: list | None = None):
                 validate=args.validate,
                 force_layout=args.force_layout,
                 verbose=args.verbose,
+                failed=failed,
             ):
                 print(f"figure ({tag}): {p}")
+            exit_figs_failed(failed)
         return
     ## the version: its plots (plots.yaml) for the figure report and `--panels`
     tag = get_version(args.test, args.run_label)
@@ -1745,6 +1758,7 @@ def run_workflow(argv: list | None = None):
             from roux.workflow.figs import compose_figs
 
             check_figs_review(tag)
+            failed = []
             for p in compose_figs(
                 cfg,
                 figs,
@@ -1752,12 +1766,15 @@ def run_workflow(argv: list | None = None):
                 validate=args.validate,
                 force_layout=args.force_layout,
                 verbose=args.verbose,
+                failed=failed,
             ):
                 status(f"figure ({tag}): {p}", end="\n")
         if args.backup is not None:
             status(
                 f"backup: {to_backup(get_backup_path(tag)).relative_to(ROOT)}", end="\n"
             )
+        if args.figs:
+            exit_figs_failed(failed)
     else:
         print("\nCheck passed. Add --go to run the selected phases.")
 

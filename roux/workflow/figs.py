@@ -325,6 +325,7 @@ def to_figure(
     min_gap: float = MIN_GAP,
     verbose: bool = False,
     plots_cwd: str | None = None,
+    failed: list | None = None,
 ):
     """Compose a figure (its layout from the figs layout config, its panels' plots from the `figs` of `to_pub.cfg`,
     their figure-level edits from `edits_path`) and save it as `fig<id>.png` and `.svg` (the svg: git-tracked, for the docs; no pdf) in `output_dir`; the
@@ -359,6 +360,7 @@ def to_figure(
     )
     pins0 = dict(pins)
     errors, warnings, skipped = [], [], []
+    not_drawn = []  ## the errors of the plots not drawn and the edits failed (not the boxes too small)
     drawn = {}  ## panel: [(plot, rect)]
     with set_quiet(verbose), plt.rc_context(get_rc(fontsize)):
         fig = plt.figure(figsize=size)
@@ -367,6 +369,7 @@ def to_figure(
                 panel, plot = get_box_plot(box.get("id"), panels_cfg)
             except ValueError as e:
                 errors.append(str(e))
+                not_drawn.append(str(e))
                 continue
             if plot is None:
                 skipped.append(box.get("id") or box.get("title"))
@@ -395,6 +398,7 @@ def to_figure(
                 plots_cwd=plots_cwd,
             )
             errors += e
+            not_drawn += e
             warnings += w
             if (
                 fit and not e
@@ -417,6 +421,7 @@ def to_figure(
                         plots_cwd=plots_cwd,
                     )
                     errors += e
+                    not_drawn += e
                     f = fit_to_box(subfig) if not e else {}
                 if f:
                     x, y, w_, h_ = box["rect"]
@@ -479,6 +484,8 @@ def to_figure(
         * bool(warnings)
         + warnings
     )
+    if failed is not None:
+        failed += [f"figure {fig_id}: {s}" for s in not_drawn]
     if msg:
         if validate:
             plt.close(fig)
@@ -512,6 +519,8 @@ def to_single_figure(
     import pymupdf
 
     kind, p = get_plot_kind(plot, root)
+    for out in paths:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
     if kind == "asset":
         for out in paths:
             if Path(out).suffix == ".svg":
@@ -795,6 +804,7 @@ def compose_figs(
     validate: bool = False,
     force_layout: bool = False,
     verbose: bool = False,
+    failed: list | None = None,
 ) -> list:
     """The figures (`figs`, ids; empty: all those of the figs layout config) composed from their panels' plots
     (`to_figure`): the layouts from `figs_layout_path`, the panels' plots from the `figs` of `figs_path` (of
@@ -804,7 +814,8 @@ def compose_figs(
     plots' own output, the assets written and the adjusted layout). The figures of one file and no layout entry
     (`get_single_figs`; e.g. S2): the plot as is, not composed (the letter's, R<n>: into `figs_revision_output_path`).
     Returns the paths. The plots redrawn from `plots_cwd` of `cfg` (relative to the root; None: the root). The review
-    copies: checked first by `roux run-workflow --figs` (`check_review`)."""
+    copies: checked first by `roux run-workflow --figs` (`check_review`). `failed`: a list that gets the errors of
+    the plots not drawn and the edits failed (the figures saved with those areas blank or unedited)."""
     import sys
 
     from roux.workflow.phases import ROOT, status
@@ -915,6 +926,7 @@ def compose_figs(
             min_gap=layout_cfg.get("min_gap", MIN_GAP),
             verbose=verbose,
             plots_cwd=cfg.get("plots_cwd"),
+            failed=failed,
         )
         plt.close(fig)
         paths += [Path(p).relative_to(ROOT) for p in ps]
