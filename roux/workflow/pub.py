@@ -1,7 +1,9 @@
 """
-Analysis repository to a paper repository (`to_pub`: a plain folder).
+The review files of the figure panels of an analysis repository (`to_review`: per panel its plots, scripts, configs,
+source data and stats, flat in `<review dir>/plots/`), their checks (`check_review`, `get_review_stale`), and the
+params file's helpers of `roux run-workflow` (`read_pub_cfg`, `read_review_cfg`, `review`, `get_panels`).
 
-The paper repository holds, per analysis, the scripts, configs and source data of the figure panels.
+The paper repository (`to_pub`) is made by the project, not by roux (moved out; see the git history).
 """
 
 import logging
@@ -315,279 +317,6 @@ def _to_panel(
         _clean_plot_script(Path(f"{input_path}/plot.py").read_text())
     )
     return stats
-
-
-def _to_pub_script(p: str, outp: str) -> str:
-    """
-    A plot script (`plot.py` of `to_plot`) -> a script of the paper repository: its imports kept (the local packages
-    copied into the paper repository, see `_get_package_files`).
-
-    Parameters:
-        p (str): input path.
-        outp (str): output path.
-
-    Returns:
-        outp (str): output path.
-
-    Notes:
-        The edits for the runner: the statements with `get_plot_inputs` dropped (also if over several lines),
-        `plot_` -> `run`, `kws_plot` -> `config`.
-    """
-    import ast
-
-    text = Path(p).read_text()
-    lines = text.split("\n")
-    for start, end in sorted(
-        {
-            (x.lineno, x.end_lineno)
-            for x in ast.walk(ast.parse(text))
-            if isinstance(x, ast.stmt)
-            and not hasattr(x, "body")
-            and "get_plot_inputs" in ast.get_source_segment(text, x)
-        },
-        reverse=True,
-    ):
-        del lines[start - 1 : end]
-    text = "\n".join(lines)
-    text = re.sub(r"def plot_\(", "def run(", text).replace("kws_plot", "config")
-    Path(outp).parent.mkdir(parents=True, exist_ok=True)
-    Path(outp).write_text(text)
-    return outp
-
-
-def _get_package_files(paths: list, src_dir_path: str, packages: list) -> list:
-    """
-    The files of local packages that scripts need: their imports of the packages, transitively (also the imports
-    inside functions, and `from <package>.<module> import <submodule>`), with the `__init__.py` of the packages on
-    the way.
-
-    Parameters:
-        paths (list): the scripts.
-        src_dir_path (str): the root of the source repository, where the packages are.
-        packages (list): the local packages (top-level names) e.g. `['modules']`.
-
-    Returns:
-        files (list): relative to `src_dir_path`, sorted.
-    """
-    import ast
-
-    src = Path(src_dir_path)
-
-    def get_imports(path):
-        out = set()
-        for n in ast.walk(ast.parse(Path(path).read_text())):
-            if (
-                isinstance(n, ast.ImportFrom)
-                and (n.module or "").split(".")[0] in packages
-            ):
-                out |= {n.module} | {f"{n.module}.{a.name}" for a in n.names}
-            elif isinstance(n, ast.Import):
-                out |= {a.name for a in n.names if a.name.split(".")[0] in packages}
-        return out
-
-    def to_file(module):
-        p = src / module.replace(".", "/")
-        for f in [p.with_suffix(".py"), p / "__init__.py"]:
-            if f.exists():
-                return f
-        return None
-
-    todo, seen, files = set(), set(), set()
-    for p in paths:
-        todo |= get_imports(p)
-    while todo:
-        module = todo.pop()
-        if module in seen:
-            continue
-        seen.add(module)
-        f = to_file(module)
-        if f is None:
-            ## e.g. `from <module> import <function>`: `<module>.<function>` is not a file
-            continue
-        files.add(f.relative_to(src))
-        for parent in f.relative_to(src).parents:
-            if parent.parts and (src / parent / "__init__.py").exists():
-                files.add(parent / "__init__.py")
-        todo |= get_imports(f)
-    return sorted(p.as_posix() for p in files)
-
-
-def _get_source_paths(src: str) -> dict:
-    """The local paths (resolved) of the packages in the `[tool.uv.sources]` of `<src>/pyproject.toml`: `{package: path}`."""
-    table, paths = None, {}
-    for s in (Path(src) / "pyproject.toml").read_text().split("\n"):
-        if s.strip().startswith("["):
-            table = s.strip()
-        elif table == "[tool.uv.sources]":
-            m = re.match(r'\s*([\w.-]+)\s*=\s*\{.*path\s*=\s*"([^"]+)"', s)
-            if m:
-                paths[m.group(1)] = (Path(src) / m.group(2)).resolve()
-    return paths
-
-
-def _get_lock_pins(lock_path: str) -> list:
-    """The exact versions of the packages from a package index in a `uv.lock`: `["<name>==<version>", ...]`."""
-    return sorted(
-        f"{name}=={version}"
-        for name, version in re.findall(
-            r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"\nsource = \{ registry = ',
-            Path(lock_path).read_text(),
-        )
-    )
-
-
-def _to_pub_lock(
-    out: str, src: str, pyproject: str, sources: dict = None, editable=False
-) -> str:
-    """
-    The `uv.lock` of the paper repository: `uv lock` with the sources as the local repositories (editable; the
-    analysis repository's `uv.lock` as the start, so its versions are kept), then, unless `editable`, the entries of
-    the sources rewritten as their git urls at the commits of the local repositories (the `pyproject.toml` that
-    `_to_pub_pyproject` writes).
-
-    Parameters:
-        out (str): the paper repository (with its `pyproject.toml` with the editable sources).
-        src (str): the root of the analysis repository.
-        pyproject (str): the `pyproject.toml` written to `out` at the end.
-        sources (dict): `{package: git url}`, see `_to_pub_pyproject`.
-        editable (bool): the lock with the local repositories (no rewrite).
-
-    Returns:
-        path (str): of the `uv.lock`.
-    """
-    import shutil
-    import subprocess
-    import sys
-
-    from roux.workflow._worktree import _git
-
-    out = Path(out)
-    if (Path(src) / "uv.lock").exists():
-        shutil.copy2(Path(src) / "uv.lock", out / "uv.lock")
-    uv = shutil.which("uv")
-    assert uv, "`uv` not found"
-    res = subprocess.run(
-        [uv, "lock", "--directory", str(out), "--python", sys.executable],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode != 0:
-        raise RuntimeError(f"uv lock failed in {out}:\n{res.stderr}")
-    text = (out / "uv.lock").read_text()
-    if not editable:
-        paths = _get_source_paths(src)
-        for name, url in (sources or {}).items():
-            rev = _git(paths[name], "rev-parse HEAD")
-            q = re.escape(str(paths[name]))
-            text, n = re.subn(
-                rf'source = \{{ editable = "{q}" \}}',
-                f'source = {{ git = "{url}?rev={rev}#{rev}" }}',
-                text,
-            )
-            assert n == 1, f"`{name}`: {n} locked packages from {paths[name]}"
-            text = re.sub(rf'editable = "{q}"', f'git = "{url}?rev={rev}"', text)
-    (out / "uv.lock").write_text(text)
-    (out / "pyproject.toml").write_text(pyproject)
-    return str(out / "uv.lock")
-
-
-def _to_pub_pyproject(
-    src: str,
-    drop: str = "tool.uv.sources",
-    sources: dict = None,
-    editable: bool = False,
-    pins: list = None,
-) -> str:
-    """
-    The `pyproject.toml` of the paper repository, from that of the analysis repository.
-
-    Parameters:
-        src (str): the root of the analysis repository.
-        drop (str): tables (comma-separated) not to carry over (e.g. the local sources).
-        sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, each at the commit (`HEAD`) of its local repository, the `path` of the package in the `[tool.uv.sources]` of the analysis repository.
-        editable (bool): the sources as the local repositories (absolute paths, editable), e.g. to test the paper repository where the git urls are not reachable.
-        pins (list): `["<name>==<version>", ...]`, the `[tool.uv] constraint-dependencies` (e.g. the versions of the analysis repository's `uv.lock`, `_get_lock_pins`): any resolution keeps them.
-
-    Returns:
-        text (str): the `pyproject.toml`.
-    """
-    from roux.workflow._worktree import _git
-
-    text = (Path(src) / "pyproject.toml").read_text()
-    ## the local paths of the sources (before they are dropped)
-    paths = _get_source_paths(src)
-    drop = {f"[{s.strip()}]" for s in (drop or "").split(",") if s.strip()}
-    lines, skip = [], False
-    for s in text.split("\n"):
-        if s.strip().startswith("["):
-            skip = s.strip() in drop
-        if skip:
-            continue
-        lines.append(s)
-    text = "\n".join(lines).rstrip("\n") + "\n"
-    if sources:
-        rows = []
-        for name, url in sources.items():
-            assert name in paths, (
-                f"`{name}`: no `path` in the [tool.uv.sources] of {src}/pyproject.toml"
-            )
-            local = paths[name]
-            if editable:
-                rows.append(f'{name} = {{ path = "{local}", editable = true }}')
-                continue
-            if _git(local, "status --porcelain --untracked-files=no"):
-                logging.warning(
-                    f"{local}: uncommitted changes, not in the pinned commit"
-                )
-            rev = _git(local, "rev-parse HEAD")
-            rows.append(f'{name} = {{ git = "{url}", rev = "{rev}" }}')
-        text += "\n[tool.uv.sources]\n" + "\n".join(rows) + "\n"
-    if pins:
-        assert "\n[tool.uv]\n" not in f"\n{text}", (
-            "a [tool.uv] table: its constraint-dependencies not merged"
-        )
-        text += (
-            "\n[tool.uv]\n## the versions of the analysis repository (its uv.lock)\nconstraint-dependencies = [\n"
-            + "".join(f'    "{s}",\n' for s in pins)
-            + "]\n"
-        )
-    return text
-
-
-def _to_pub_readme(text: str, ana_to_sis: dict) -> str:
-    """
-    The README of the paper repository, filtered from that of the analysis repository: the `<!-- dev -->` ... `<!-- /dev -->` blocks dropped, the `<!-- pub ... -->` blocks uncovered (hidden comments in the analysis repository's README) and `{{analyses}}` filled with the table of the analyses and their figures.
-
-    Parameters:
-        text (str): the README of the analysis repository.
-        ana_to_sis (dict): see `_get_analyses`.
-
-    Returns:
-        text (str): the README of the paper repository.
-
-    Examples:
-        <!-- dev -->
-        Only in the analysis repository.
-        <!-- /dev -->
-        <!-- pub
-        Only in the paper repository.
-
-        {{analyses}}
-        -->
-    """
-    assert text.count("<!-- dev -->") == text.count("<!-- /dev -->"), (
-        "unmatched `<!-- dev -->` and `<!-- /dev -->`"
-    )
-    text = re.sub(r"<!-- dev -->.*?<!-- /dev -->\n?", "", text, flags=re.DOTALL)
-    text = re.sub(r"<!-- pub[ \t]*\n(.*?)\n?-->", r"\1", text, flags=re.DOTALL)
-    assert "<!-- pub" not in text, "a `<!-- pub` not followed by a new line"
-    ## the analyses and their figures (main, SI and the others e.g. of a response letter)
-    fig_to_ana = _get_analyses(ana_to_sis)
-    rows = ["| | Analysis | Figures |", "|--|--------|-----------|"] + [
-        f"| {i} | {name} | {', '.join(k for k, v in fig_to_ana.items() if v == name)} |"
-        for i, name in enumerate(ana_to_sis, 1)
-    ]
-    return text.replace("{{analyses}}", "\n".join(rows))
 
 
 def _read_cfg(cfg_path: str) -> dict:
@@ -934,299 +663,93 @@ def to_review(
     return df
 
 
-def to_pub(
-    input_path=None,
-    output_path=None,
-    pub_path=None,
-    figs=None,
-    tag=None,
-    tag_pattern=None,
-    ana_to_sis=None,
-    copy=None,
-    readme_path=None,
-    gitignore=None,
-    cols_desc=None,
-    packages=None,
-    excel="tables/source_data.xlsx",
-    pyproject_drop="tool.uv.sources",
-    sources=None,
-    editable="False",
-    review_stats="True",
-    lock="False",
-    allow_dirty="False",
-    dry_run="False",
-    force="False",
-):
+def read_pub_cfg(path: Path, **inputs) -> dict:
+    """The params file of roux's `to_pub`/`to_review` (e.g. `to_pub.cfg`), its OmegaConf interpolations (e.g.
+    `${tag}`) resolved with `inputs` (e.g. `tag=...`); a required value (`???`) not given: an error."""
+    from omegaconf import OmegaConf
+
+    cfg = OmegaConf.merge(OmegaConf.load(str(path)), inputs)
+    return OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True)
+
+
+def is_asset(plot: str) -> bool:
+    """Whether a plot of the figs_path is an asset: an svg drawing made outside the workflow (`figs_assets_path`)."""
+    return Path(str(plot)).suffix == ".svg"
+
+
+def drop_assets(figs: dict) -> dict:
+    """The `figs` of the figs_path without the assets (svg plots); the panels left without plots dropped."""
+    out = {}
+    for k, v in figs.items():
+        if isinstance(v, dict) and "plots" in v:
+            keep = [not is_asset(p) for p in v["plots"] or []]
+            if any(keep):
+                out[k] = {**v, "plots": [p for p, b in zip(v["plots"], keep) if b]}
+                if isinstance(v.get("script"), list) and len(v["script"]) == len(
+                    keep
+                ):  ## a script per plot
+                    out[k]["script"] = [s for s, b in zip(v["script"], keep) if b]
+        elif isinstance(v, dict):
+            v = drop_assets(v)
+            if v:
+                out[k] = v
+    return out
+
+
+## the review files (`to_review`: `results/<version>/plots/`) of `roux run-workflow` (`roux.workflow.phases`; the
+## repository root: `phases.ROOT`, the current directory)
+def read_review_cfg(cfg_path: Path, tag: str) -> tuple:
+    """The params of the review (`cfg_path`, e.g. `to_pub.cfg`, of the version `tag`): the params, `figs` without the
+    assets (the raw plots only), and the review path (the folder of `output_path`, e.g. `results/<tag>/`)."""
+    from roux.workflow.phases import ROOT
+
+    kws = read_pub_cfg(cfg_path, tag=tag)
+    kws["figs"] = drop_assets(
+        kws["figs"]
+    )  ## the review: the raw plots (not the assets, drawings)
+    return kws, ROOT / Path(kws["output_path"]).with_suffix("")
+
+
+def review(cfg_path: Path, tag: str, check: bool = False) -> Path:
     """
-    Analysis repository to a paper repository: a plain folder (by default `<review dir>/repo`).
-
-    The review files (in the directory of `output_path`), see `to_review`: in `plots/`, `fig<id>.pdf` (and `.png`)
-    next to `fig<id>/` (data, config, cleaned plot script and stats of each plot), `stats.yaml` (`<fig>:<key>`),
-    `stats_fmt.json` (`{{<fig>:<key>}}`: the formatted numbers); `plots.tsv` (the index) and the source data excel.
-
-    Per analysis, the paper repository holds the scripts (`scripts/<analysis>/<script>.py`), their configs
-    (`configs/analyses/<analysis>/<script>.yaml`) and the source data (`data/analyses/<analysis>/<script>.pqt`)
-    of the figure panels, and `configs/analyses.yaml` (`{analysis label: [script names]}`, the labels as the folder
-    names e.g. `analysis_a`); `scripts/run.py` replots them (`roux/workflow/pub_run.py`). The files are moved in
-    only if changed.
-
-    Usage:
-        On command line, from the root of the repository.
-
-        ## params file, by default `to_pub.cfg`; its paths are relative to its directory
-        roux to-pub --input-path to_pub.cfg --dry-run True
-
-        ## the paper repository with the local sources (editable), e.g. to test it (`uv sync` in it)
-        roux to-pub --input-path to_pub.cfg --editable True --force True
-
-        ## params e.g.
-        input_path: '.'
-        output_path: 'results/latest.yaml' # the review files are in `results/latest/`, the paper repository in `results/latest/repo/`
-        tag: 'v2'
-        tag_pattern: '(?<=outputs/)v\\d+(?=/)'
-        figs: {1: {C: {script: counts, plots: [outputs/v1/a/dists_counts.pdf]}}}
-        ana_to_sis: {'Analysis A': [1, 2]}
-        sources: {'roux': 'https://github.com/rraadd88/roux'}
-
-    Parameters:
-        input_path (str): path to the repository; or to the params file, if `output_path` is not provided.
-        output_path (str): path to the marker, `<dir>.yaml`; `<dir>/` holds the review files.
-        pub_path (str): path to the paper repository; by default `<dir>/repo` (`<dir>`: of `output_path`).
-        figs (dict): the plots of the figures, see `read_figs`.
-        tag (str), tag_pattern (str): the version of the outputs, see `read_figs`.
-        ana_to_sis (dict): `{analysis name: [SI figure numbers, or other figure ids as strings, e.g. 'R2']}`, in the order of the main figures, see `_get_analyses`.
-        copy (dict): `{source: destination}` files to copy; the destinations are relative to `pub_path`.
-        readme_path (str): the README of the repository, filtered into that of the paper repository (`README.md`), see `_to_pub_readme`.
-        gitignore (list): lines added to the `.gitignore` of the repository, for the paper repository.
-        cols_desc (dict): `{column: description}` for the source data excel.
-        packages (list): the local packages of the repository (top-level names e.g. `modules`) whose files the scripts import (transitively) are copied into the paper repository (same paths; the imports kept), see `_get_package_files`.
-        excel (str): the source data excel (a sheet per plot), relative to the review directory; written if missing (`force` remakes it).
-        pyproject_drop (str): tables (comma-separated) of `pyproject.toml` not to carry over.
-        sources (dict): `{package: git url}`: the `[tool.uv.sources]` of the paper repository, at the commits of the local repositories (the `path` of each in the repository's `[tool.uv.sources]`), see `_to_pub_pyproject`.
-        editable (bool): `sources` as the local repositories (absolute paths, editable), to test the paper repository here (not to publish).
-        review_stats (bool): the review's `stats.yaml` and `stats_fmt.json`, see `to_review`.
-        lock (bool): the environment of the repository: its `.python-version` (if any), the versions of its `uv.lock` as `[tool.uv] constraint-dependencies` (kept by any resolution) and a `uv.lock` (`uv lock` with the local sources from the repository's `uv.lock`; then, unless `editable`, the sources' entries as their git urls), see `_to_pub_lock`. Needs `uv` (and the package index).
-        allow_dirty (bool): allow the modified tracked files in the repository.
-        dry_run (bool): only list the actions.
-        force (bool): remake the outputs that exist.
+    The review files of the panels (roux `to_review`, not `to_pub`), flat in `results/<tag>/plots/` (the folder of
+    the params file's `output_path`, as the outputs in `processed/<tag>/`): the plots (`fig<id>.pdf`, `.png`) next to
+    their data, configs, scripts and stats (`fig<id>/`), and `results/<tag>/plots.tsv`; no review-level stats files (`--stats` makes
+    those of the manuscript). The copies that differ from their sources, and those of plots no longer in the params
+    file (roux `get_review_stale`): warned about, archived (`results/<tag>/.bak/plots_<datetime>.tar.gz`) and remade.
+    No source data excel (with the pub repo, `--pub`). The plots not made (yet) are listed in `plots.tsv` (`exists`) and
+    warned about (`check=True`: an error).
     """
-    editable, review_stats, lock, allow_dirty, dry_run, force = [
-        read_cli_pm(x)
-        for x in [editable, review_stats, lock, allow_dirty, dry_run, force]
-    ]
+    import sys
 
-    ## params file
-    if input_path is None and output_path is None:
-        input_path = "to_pub.cfg"
-    if output_path is None:
-        from roux.workflow.function import call_with_kws
+    from roux.workflow.phases import ROOT
 
-        overrides = {
-            k: v
-            for k, v in dict(
-                editable=editable,
-                lock=lock,
-                allow_dirty=allow_dirty,
-                dry_run=dry_run,
-                force=force,
-            ).items()
-            if v
-        }
-        kws = _read_cfg(input_path)
-        assert "inline" not in kws, (
-            "`inline` (functions pasted into the scripts) is replaced by `packages` (the needed files copied)"
-        )
-        return call_with_kws(to_pub, kws, **overrides)
-
-    for k, v in dict(figs=figs, ana_to_sis=ana_to_sis).items():
-        assert v is not None, f"`{k}` is required"
-    assert not (readme_path and "README.md" in (copy or {}).values()), (
-        "README.md: from `readme_path` or `copy`, not both"
+    kws, review_path = read_review_cfg(cfg_path, tag)
+    sys.path.insert(
+        0, str(ROOT)
+    )  ## the saved plot scripts import the repository's packages
+    to_review(
+        input_path=str(ROOT),
+        review_path=str(review_path),
+        **{k: kws.get(k) for k in ["figs", "ana_to_sis", "cols_desc"]},
+        excel=False,  ## the source data excel: with the pub repo (`--pub`)
+        check=check,
+        review_stats=False,
+        archive=True,
+        force=True,  ## the review files are copies of the current plots: overwritten, never stale
     )
-    assert "scripts/run.py" not in (copy or {}).values(), (
-        "scripts/run.py: written by to_pub (roux/workflow/pub_run.py), not from `copy`"
-    )
-    review_path = Path(output_path).with_suffix("").as_posix()
-    if pub_path is None:
-        pub_path = f"{review_path}/repo"
-    src, out = Path(input_path), Path(pub_path)
+    return review_path
 
-    ## checks
-    dev_branch, dev_sha = None, None
-    if (src / ".git").exists():
-        dirty = _git(src, "status --porcelain --untracked-files=no")
-        if dirty and not allow_dirty:
-            raise ValueError(f"{src} has uncommitted changes (allow_dirty):\n{dirty}")
-        dev_branch = _git(src, "rev-parse --abbrev-ref HEAD")
-        dev_sha = _git(src, "rev-parse --short HEAD") + ("+" if dirty else "")
-    logging.info(f"{src} [{dev_branch} @ {dev_sha}] -> {out}")
 
-    if dry_run:
-        ## plan
-        df = _pub_plan(
-            read_figs(
-                figs,
-                tag=tag,
-                tag_pattern=tag_pattern,
-                input_path=input_path,
-                check=False,
-            ),
-            ana_to_sis=ana_to_sis,
-            review_path=review_path,
-        )
-        for _, x in df.iterrows():
-            print(
-                "panel" if x["exists"] else "missing",
-                x["plot label"],
-                x["input path"],
-                "->",
-                x["script path"],
-                x["config path"],
-                x["data path"],
-            )
-        for s, d in (copy or {}).items():
-            print("copy", s, "->", d)
-        for s in (
-            ["configs/analyses.yaml", "scripts/run.py", "pyproject.toml", ".gitignore"]
-            + (["README.md"] if readme_path else [])
-            + ([".python-version", "uv.lock"] if lock else [])
-        ):
-            print("write", s)
-        return
+def get_panels(version, cfg_path: str = "to_pub.cfg") -> dict:
+    """{panel id: its plot paths} from to_pub.cfg's `figs` (a figure without panels: its own id)."""
+    from omegaconf import OmegaConf
 
-    ## review files (in the source repository)
-    import shutil
-
-    from roux.lib.io import to_dict
-
-    df = to_review(
-        input_path=input_path,
-        review_path=review_path,
-        figs=figs,
-        tag=tag,
-        tag_pattern=tag_pattern,
-        ana_to_sis=ana_to_sis,
-        cols_desc=cols_desc,
-        excel=excel,
-        force=force,
-        review_stats=review_stats,
-    )
-
-    ## the paper repository: written to a temporary directory, then moved in (the other files are kept)
-    import tempfile
-
-    from roux.lib.io import read_dict
-
-    files = []
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as tmp:
-        tmp = Path(tmp)
-
-        def put(rel):
-            files.append(rel)
-            (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-            return tmp / rel
-
-        for _, x in df.iterrows():
-            _to_pub_script(f"{x['review path']}/plot.py", str(put(x["script path"])))
-            shutil.copy2(f"{x['review path']}/config.yaml", put(x["config path"]))
-            shutil.copy2(f"{x['review path']}/data.pqt", put(x["data path"]))
-        ## the files of the local packages that the scripts import (same paths; the imports kept)
-        packages = [packages] if isinstance(packages, str) else (packages or [])
-        for rel in _get_package_files(
-            [f"{p}/plot.py" for p in df["review path"]], input_path, packages
-        ):
-            shutil.copy2(Path(input_path) / rel, put(rel))
-        to_dict(
-            df.groupby("analysis label", sort=False)["script label"]
-            .agg(list)
-            .to_dict(),
-            str(put("configs/analyses.yaml")),
-        )
-        ## the runner: replots the panels (`python scripts/run.py`)
-        shutil.copy2(Path(__file__).parent / "pub_run.py", put("scripts/run.py"))
-        for s, d in (copy or {}).items():
-            shutil.copy2(s, put(d))
-        if readme_path:
-            put("README.md").write_text(
-                _to_pub_readme(Path(readme_path).read_text(), ana_to_sis)
-            )
-        ## pyproject.toml, without the tables of `pyproject_drop` (e.g. the local sources), with `sources`; with
-        ## `lock`, the analysis repository's environment: its `.python-version`, its versions (the pins of its
-        ## `uv.lock` as constraints) and the `uv.lock`
-        if (src / "pyproject.toml").exists():
-            kws_pyproject = dict(drop=pyproject_drop, sources=sources)
-            if lock:
-                assert (src / "uv.lock").exists(), f"no uv.lock in {src}"
-                kws_pyproject["pins"] = _get_lock_pins(src / "uv.lock")
-                if (src / ".python-version").exists():
-                    shutil.copy2(src / ".python-version", put(".python-version"))
-                ## locked with the local sources, then the git ones (unless `editable`)
-                put("pyproject.toml").write_text(
-                    _to_pub_pyproject(src, editable=True, **kws_pyproject)
-                )
-                put("uv.lock")
-                _to_pub_lock(
-                    tmp,
-                    src,
-                    pyproject=_to_pub_pyproject(
-                        src, editable=editable, **kws_pyproject
-                    ),
-                    sources=sources,
-                    editable=editable,
-                )
-            else:
-                put("pyproject.toml").write_text(
-                    _to_pub_pyproject(src, editable=editable, **kws_pyproject)
-                )
-        ## .gitignore: of the repository + `gitignore` (the later lines win e.g. `!scripts/`)
-        put(".gitignore").write_text(
-            (
-                (src / ".gitignore").read_text().rstrip("\n")
-                if (src / ".gitignore").exists()
-                else ""
-            )
-            + "\n\n## the paper repository (`gitignore` of to_pub)\n"
-            + "\n".join(gitignore or [])
-            + "\n"
-        )
-        ## moved in only if changed: an identical file (bytes) keeps its timestamp
-        import filecmp
-
-        changed = []
-        for rel in files:
-            dst = out / rel
-            if dst.is_file() and filecmp.cmp(tmp / rel, dst, shallow=False):
-                continue
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(tmp / rel, dst)
-            changed.append(rel)
-        if changed:
-            logging.info(f"{out}: written/updated: {changed}")
-        logging.info(f"{out}: unchanged: {len(files) - len(changed)} files")
-
-    ## stale: the generated kinds of files that are not in this run (not removed)
-    stale = sorted(
-        p.relative_to(out).as_posix()
-        for d in ["scripts", "configs/analyses", "data/analyses", *packages]
-        for p in (out / d).rglob("*")
-        if p.is_file() and p.relative_to(out).as_posix() not in files
-    )
-    if stale:
-        logging.warning(f"in {out} but not generated (stale?): {stale}")
-
-    if editable and sources:
-        logging.warning(
-            f"{out}: the local sources (editable), to test it, not to publish"
-        )
-
-    ## marker
-    to_dict(
-        dict(
-            source=dict(branch=dev_branch, sha=dev_sha, tag=tag),
-            pub=dict(path=str(out), editable=editable),
-            files=files,
-        ),
-        output_path,
-    )
-    return output_path
+    cfg = OmegaConf.load(cfg_path)
+    cfg.tag = version
+    figs = OmegaConf.to_container(cfg.figs, resolve=True)
+    return {
+        f"{fig}{p}": v["plots"]
+        for fig, d in figs.items()
+        for p, v in ({"": d} if "plots" in d else d).items()
+    }

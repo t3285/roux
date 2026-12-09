@@ -13,3 +13,4 @@ prune roux/.ipynb_checkpoints
 include roux/*.py
 include roux/*.md
 include roux/*/*.py
+include roux/workflow/*.html

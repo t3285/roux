@@ -319,6 +319,55 @@ def get_plot_inputs(
         )
 
 
+def get_plots_inputs(
+    plot_paths: dict,
+    col: str = "subset",
+    kws_plot: dict | None = None,
+    kws_plots: dict | None = None,
+    kws_fig: dict | None = None,
+) -> tuple:
+    """
+    The inputs of a combined plot: the saved plots' data stacked and their parameters.
+
+    A combined plot (e.g. the intra- and intergenic plots side by side) saved by `to_plot` like any other plot: its data
+    are the saved plots' data stacked (a key column), its parameters theirs (one entry per key) plus the figure's. Its
+    code then draws the panels from these alone, so its `plot.py` is standalone (`read_plot` works without the saved
+    plots' folders), and its data are the source data (e.g. `roux.workflow.pub.to_review`).
+
+    Usage:
+        data,kws_plot=get_plots_inputs({'intra': p1, 'inter': p2}, col='int level', kws_plot={'plot': {...}})
+        begin_plot()
+        ax=fig_func(data, kws_plot)  ## a function drawing a panel per key from `data` and `kws_plot`
+        to_plot(outp, data=data, kws_plot=kws_plot)
+
+    Parameters:
+        plot_paths (dict): {key: path of a plot saved by `to_plot`}, in the order of the panels.
+        col (str): the column of the keys in the stacked data (must not be in the data of the plots).
+        kws_plot (dict): parameters updating those of every plot (deep-merged, as `read_plot(p, kws_plot=...)`).
+        kws_plots (dict): {key: parameters updating those of that plot} (after `kws_plot`).
+        kws_fig (dict): the parameters of the combined figure, as `kws_plot['fig']` (its `order`: the keys, by
+            default).
+
+    Returns:
+        tuple: (data, kws_plot): the stacked data (`col` first); {key: the parameters of the plot, `fig`: kws_fig}.
+    """
+    import pandas as pd
+    from roux.lib.dict import merge_dicts_deep
+
+    assert "fig" not in plot_paths, "`fig` is the key of the figure's parameters"
+    dfs, kws = {}, {}
+    for k, p in plot_paths.items():
+        _, df, kws_ = get_plot_inputs(p)
+        assert col not in df, (col, p)
+        dfs[k] = df
+        kws[k] = merge_dicts_deep(
+            merge_dicts_deep(kws_, kws_plot or {}), (kws_plots or {}).get(k, {})
+        )
+    data = pd.concat(dfs, names=[col, None]).reset_index(level=0).reset_index(drop=True)
+    kws["fig"] = {"order": list(plot_paths), **(kws_fig or {})}
+    return data, kws
+
+
 def get_logp(logp: str = None) -> str:
     """The path of the log of the code of a kernel.
 
