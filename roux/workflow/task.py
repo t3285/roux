@@ -1238,7 +1238,7 @@ def run_cells(
         dry (bool): `run_tasks` only logs its parameters and whether the path-like ones exist.
 
     Notes:
-        Runs from the notebook's folder (the cwd is restored after). Lines starting with `%` or `!` are skipped.
+        Runs from the notebook's folder (the cwd is restored after). The IPython magic and shell lines are skipped.
         The folder of the current Python is put first in `PATH`, so a kernel started as `python` (e.g. `python3`)
         uses this environment. `MPLBACKEND` defaults to `Agg`.
         For the cache of the nested `run_tasks` calls, set `ROUX_CACHE_DIR`.
