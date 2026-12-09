@@ -74,15 +74,16 @@ def test_read_figs_labels(tmp_path):
         label="Robustness", labels=[r"$\mathit{UGT2A1}$ expression", None]
     )
     figs["S2"]["labels"] = ["Samples $>$0.5", "Other"]
+    figs[2]["A"]["labels"] = ["Quality $>$0.5"]  ## no `script`: the name from the label
     df = read_figs(figs, **kws).set_index("fig")
-    ## a label -> the script name (`label_to_name`); none: `script` as before
+    ## the script names: `script` > the label (`label_to_name`) > the plot's base name
     assert df["script label"].tolist() == [
         "a",
-        "ugt2a1_expression",
+        "b_1",
         "b_2",
-        "q",
-        "samples_gt_0_5",
-        "other",
+        "quality_gt_0_5",
+        "s_1",
+        "s_2",
     ]
     assert (
         df.loc["1C", "fig title"] == "Pancancer survey"

@@ -76,7 +76,7 @@ def test_label_to_name():
 
 
 def test_to_figure_titles(tmp_path):
-    """The titles: the labels of to_pub.cfg by default; a layout title overrides, `title: ''` removes."""
+    """The titles: the labels of to_pub.cfg only (an empty one: no title); a title in the layout config: an error."""
     import matplotlib.pyplot as plt
 
     from roux.workflow.figs import to_figure
@@ -88,42 +88,43 @@ def test_to_figure_titles(tmp_path):
             "label": "Figure one",
             "A": {"label": "Panel A", "labels": ["Plot A"], "plots": ["img.png"]},
             "B": {
-                "label": "Panel B",
-                "labels": ["Plot B1", "Plot B2"],
+                "label": "",
+                "labels": ["Plot B1", ""],
                 "plots": ["img.png", "img.png"],
             },
         }
     }
     assert get_title_defaults(figs) == {
         "1": {
-            "ptitles": {"A": "Panel A", "B": "Panel B"},
-            "titles": {"A": "Plot A", "B1": "Plot B1", "B2": "Plot B2"},
+            "ptitles": {"A": "Panel A", "B": ""},
+            "titles": {"A": "Plot A", "B1": "Plot B1", "B2": ""},
         }
     }
     raw = {
         "figs": {
             1: {
                 "label": "pasted",  ## not a panel
-                "A": {"plots": [{"rect": [0.5, 0.5, 2, 2]}]},  ## the defaults
-                "B": {
-                    "title": "",  ## no panel title
-                    "plots": [
-                        {"rect": [3, 0.5, 2, 2], "title": "Mine"},
-                        {"rect": [5.5, 0.5, 2, 2], "title": ""},
-                    ],
-                },
+                "A": {"plots": [{"rect": [0.5, 0.5, 2, 2]}]},
+                "B": {"plots": [{"rect": [3, 0.5, 2, 2]}, {"rect": [5.5, 0.5, 2, 2]}]},
             }
         }
     }
     layout = get_layout(raw)
     assert list(layout["figs"]["1"]["panels"]) == ["A", "B"]
-    ## saved: only the titles set (also '')
-    y = to_yaml(layout)
-    assert 'title: "Mine"' in y and y.count('title: ""') == 2 and "Panel A" not in y
+    ## saved: the keys and rects only
+    assert "title" not in to_yaml(layout)
     fig, _ = to_figure(
         "1", layout["figs"]["1"], figs, str(tmp_path / "figs"), root=str(tmp_path)
     )
     texts = [t.get_text() for t in fig.texts]
     plt.close(fig)
-    assert {"Panel A", "Plot A", "Mine"} <= set(texts)
-    assert not {"Panel B", "Plot B1", "Plot B2"} & set(texts)
+    assert {"Panel A", "Plot A", "Plot B1"} <= set(texts)
+    assert "Figure one" not in texts
+    ## a title in the layout config: an error naming it
+    raw["figs"][1]["B"]["title"] = "x"
+    raw["figs"][1]["B"]["plots"][1]["title"] = "y"
+    with pytest.raises(
+        ValueError,
+        match="titles in the figs layout config \\(1B, 1B2\\): move them to to_pub.cfg",
+    ):
+        get_layout(raw)

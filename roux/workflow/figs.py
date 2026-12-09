@@ -351,7 +351,7 @@ def to_figure(
         or figs.get(int(fig_id) if str(fig_id).isdigit() else fig_id)
         or {}
     )
-    ## the titles not set in the layout (None): the labels of to_pub.cfg; '': no title
+    ## the titles: the labels of to_pub.cfg (an empty one: no title)
     defaults = get_title_defaults({fig_id: panels_cfg}).get(str(fig_id), {})
     edits = read_figs_edits(edits_path)
     pins_path = get_pins_path(edits_path) if edits_path else None
@@ -374,14 +374,10 @@ def to_figure(
                 not_drawn.append(str(e))
                 continue
             if plot is None:
-                skipped.append(box.get("id") or box.get("title"))
+                skipped.append(box.get("id"))
                 continue
             drawn.setdefault(panel, []).append((plot, box["rect"]))
-            box_title = (
-                box.get("title")
-                if box.get("title") is not None
-                else defaults.get("titles", {}).get(box.get("id"))
-            )
+            box_title = defaults.get("titles", {}).get(box.get("id"))
             if box_title:
                 x, y, w, _ = box["rect"]
                 add_label(
@@ -459,9 +455,7 @@ def to_figure(
             x1 = max(r[0] + r[2] for _, r in prs)
             y = min(r[1] for _, r in prs) - fontsize / 72 * PANEL_TITLE_LINE
             add_label(fig, x0, y, size, panel, fontsize=fontsize)
-            title = layout["panels"][panel]["title"]
-            if title is None:
-                title = defaults.get("ptitles", {}).get(panel)
+            title = defaults.get("ptitles", {}).get(panel)
             if title:
                 add_label(
                     fig, (x0 + x1) / 2, y, size, title, ha="center", fontsize=fontsize

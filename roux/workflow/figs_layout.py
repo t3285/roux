@@ -1,6 +1,6 @@
 """The figs layout config (`to_docs/figs_layout.yaml`) and its editor: a standalone, offline html page (no server, no
-external files; the template `roux/workflow/figs_layout.html`) to edit the layouts of the figures (the plots' areas, the
-panels' and plots' titles), opened directly in the browser: select (click, Shift/Ctrl+click, a drag box), move (drag,
+external files; the template `roux/workflow/figs_layout.html`) to edit the layouts of the figures (the plots' areas; the
+titles shown, read-only: the labels of to_pub.cfg), opened directly in the browser: select (click, Shift/Ctrl+click, a drag box), move (drag,
 arrows), resize (handles), snap (grid, edges, Alt: off), align/distribute, edit texts (double-click), copy/paste,
 undo/redo (the page's Help).
 
@@ -21,14 +21,12 @@ form of the `figs` of `to_pub.cfg` (its entries can be pasted, their plot paths 
       1:                # a figure
         size: [8, 10]   # optional (default: the `size` above)
         A:              # a panel (its key in the `figs` of to_pub.cfg)
-          title: Mutation skipping     # optional
           plots:        # a box per plot, in the order of the panel's plots in to_pub.cfg
           - rect: [x, y, width, height]   # from the top-left of the page; optional (none: a square in a grid)
-            title: ...                     # optional
 
-The titles: by default the labels of to_pub.cfg (a panel's `label`, a plot's of the panel's `labels`;
-`get_title_defaults`); a `title` here overrides it, `title: ''` removes it (no title). The editor shows the defaults
-(grey, italic) and saves only the titles set.
+The titles: the labels of to_pub.cfg only (a panel's `label`, a plot's of the panel's `labels`; `get_title_defaults`;
+an empty or null label: no title), not in this config (a `title` here: an error, `get_layout`). The editor shows them,
+read-only.
 
 A box's id (in the editor, the composition's messages) is the review files' (`results/<version>/plots/fig<id>`): the
 panel and the plot's number (e.g. `C2`), or the panel alone if it has one plot (e.g. `F`). The composition:
@@ -82,10 +80,10 @@ def get_auto_rects(
 
 def get_layout(raw: dict) -> dict:
     """The figs layout config normalised: {units, min_gap, size, figs: {figure id (str): {size, panels: {panel:
-    {title, plots: [{title, rect}]}}}}}; the plots' entries other than mappings (e.g. paths pasted from to_pub.cfg) and
-    the other keys (e.g. `script`, a figure's `label`) ignored; the missing rects: squares in a grid
-    (`get_auto_rects`). A title not set: None (the default: the label of to_pub.cfg); `''`: no title."""
-    title = lambda v: None if v is None else str(v)  # noqa: E731
+    {plots: [{rect}]}}}}}; the plots' entries other than mappings (e.g. paths pasted from to_pub.cfg) and the other keys
+    (e.g. `script`, a figure's `label`) ignored; the missing rects: squares in a grid (`get_auto_rects`). A `title` (of
+    a panel or a plot): an error (the titles are the labels of to_pub.cfg)."""
+    titles = []
     size0 = [float(v) for v in (raw.get("size") or SIZE)]
     cfg = {
         "units": raw.get("units") or "in",
@@ -101,13 +99,16 @@ def get_layout(raw: dict) -> dict:
             if pid == "size" or (panel is not None and not isinstance(panel, dict)):
                 continue  ## not a panel (e.g. a figure's `label` pasted from to_pub.cfg)
             panel = panel or {}
-            plots = [
-                {"title": title(p.get("title")), "rect": p.get("rect")}
-                if isinstance(p, dict)
-                else {"title": None, "rect": None}
-                for p in (panel.get("plots") or [])
+            ps = panel.get("plots") or []
+            titles += [f"{fid}{pid}"] * ("title" in panel) + [
+                f"{fid}{pid}{k + 1 if len(ps) > 1 else ''}"
+                for k, p in enumerate(ps)
+                if isinstance(p, dict) and "title" in p
             ]
-            panels[str(pid)] = {"title": title(panel.get("title")), "plots": plots}
+            plots = [
+                {"rect": p.get("rect") if isinstance(p, dict) else None} for p in ps
+            ]
+            panels[str(pid)] = {"plots": plots}
         todo = [p for pl in panels.values() for p in pl["plots"] if not p["rect"]]
         for p, r in zip(todo, get_auto_rects(len(todo), size, cfg["min_gap"])):
             p["rect"] = r
@@ -115,6 +116,11 @@ def get_layout(raw: dict) -> dict:
             for p in pl["plots"]:
                 p["rect"] = [float(v) for v in p["rect"]]
         cfg["figs"][str(fid)] = {"size": size, "panels": panels}
+    if titles:
+        raise ValueError(
+            f"titles in the figs layout config ({', '.join(titles)}): move them to to_pub.cfg (a panel's `label`, a "
+            "plot's of the panel's `labels`)"
+        )
     return check_figs_layout(cfg)
 
 
@@ -167,8 +173,8 @@ def read_figs_layout(path: str = LAYOUT_PATH) -> dict:
 
 
 def to_yaml(cfg: dict) -> str:
-    """The figs layout config (normalised) as its yaml: the defaults left out (a figure's size if the default, the
-    titles not set: None); the sizes rounded to 0.01. As the editor's `toYaml` (roux/workflow/figs_layout.html)."""
+    """The figs layout config (normalised) as its yaml: the boxes' keys and rects (no titles: the labels of
+    to_pub.cfg); the defaults left out (a figure's size if the default); the sizes rounded to 0.01. As the editor's `toYaml` (roux/workflow/figs_layout.html)."""
     key = lambda k: k if re.fullmatch(r"[A-Za-z0-9_]+", k) else json.dumps(k)
     nums = lambda a: "[" + ", ".join(f"{r2(float(v)):g}" for v in a) + "]"
     s = (
@@ -181,13 +187,9 @@ def to_yaml(cfg: dict) -> str:
             s += f"    size: {nums(fig['size'])}\n"
         for pid, pl in fig["panels"].items():
             s += f"    {key(pid)}:\n"
-            if pl["title"] is not None:
-                s += f"      title: {json.dumps(pl['title'])}\n"
             s += "      plots:" + ("\n" if pl["plots"] else " []\n")
             for p in pl["plots"]:
                 s += f"      - rect: {nums(p['rect'])}\n"
-                if p["title"] is not None:
-                    s += f"        title: {json.dumps(p['title'])}\n"
     return s
 
 
@@ -199,21 +201,14 @@ def to_figs_layout(cfg: dict, path: str = LAYOUT_PATH) -> str:
 
 
 def get_editor_model(cfg: dict) -> dict:
-    """The editor's model of the config: the boxes of a figure flat ({id, title, rect}, `panels`), the panels' titles
-    apart (`ptitles`); back to the config: the editor's `toYaml`."""
+    """The editor's model of the config: the boxes of a figure flat ({id, rect}, `panels`); back to the config: the
+    editor's `toYaml`. The titles: apart (the labels of to_pub.cfg, `get_title_defaults`)."""
     return {
         **{k: cfg[k] for k in ["units", "min_gap", "size"]},
         "figs": {
             fid: {
                 "size": fig["size"],
-                "panels": [
-                    {k: b[k] for k in ["id", "title", "rect"]} for b in get_boxes(fig)
-                ],
-                "ptitles": {
-                    pid: pl["title"]
-                    for pid, pl in fig["panels"].items()
-                    if pl["title"] is not None
-                },
+                "panels": [{k: b[k] for k in ["id", "rect"]} for b in get_boxes(fig)],
             }
             for fid, fig in cfg["figs"].items()
         },
@@ -228,7 +223,7 @@ HTML_PATH = "to_docs/figs_layout.html"
 
 def get_title_defaults(figs: dict | None) -> dict:
     """
-    The default titles of the boxes and the panels: the labels of the `figs` of to_pub.cfg.
+    The titles of the boxes and the panels: the labels of the `figs` of to_pub.cfg (an empty label: no title).
 
     Parameters:
         figs (dict): the `figs` of to_pub.cfg (`{fig: {label, panel: {label, labels, plots}}}`).

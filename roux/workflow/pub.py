@@ -21,9 +21,9 @@ def _get_scripts(x: dict, label: str) -> list:
     The script names of a panel, one per plot.
 
     Parameters:
-        x (dict): `{labels: (optional), script: (optional), plots: [...]}`; a plot's name: its label (`labels`, one per
-            plot, `_get_labels`) cleaned into a name (`roux.lib.str.label_to_name`); without a label, `script`: a name
-            (`<name>_<plot i>` if several plots), a list (one per plot) or missing (the base names of the plot files).
+        x (dict): `{script: (optional), labels: (optional), plots: [...]}`; the names: `script`, a name
+            (`<name>_<plot i>` if several plots) or a list (one per plot); without it, a plot's label (`labels`, one per
+            plot, `_get_labels`) cleaned into a name (`roux.lib.str.label_to_name`); else the base name of its file.
         label (str): of the panel, for the messages.
 
     Returns:
@@ -36,13 +36,14 @@ def _get_scripts(x: dict, label: str) -> list:
     )
     ps, s = x["plots"], x.get("script")
     if s is None:
-        s = [Path(p).with_suffix("").name for p in ps]
-    elif isinstance(s, str):
+        return [
+            Path(p).with_suffix("").name if not t else label_to_name(t)
+            for p, t in zip(ps, _get_labels(x, label))
+        ]
+    if isinstance(s, str):
         s = [s] if len(ps) == 1 else [f"{s}_{i}" for i in range(1, len(ps) + 1)]
     assert len(s) == len(ps), f"{label}: {len(s)} scripts for {len(ps)} plots"
-    return [
-        b if t is None else label_to_name(t) for t, b in zip(_get_labels(x, label), s)
-    ]
+    return s
 
 
 def _get_labels(x: dict, label: str) -> list:
