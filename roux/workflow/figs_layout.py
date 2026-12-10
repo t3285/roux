@@ -257,11 +257,21 @@ def to_layout_html(
     layout_path: str = LAYOUT_PATH,
     html_path: str = HTML_PATH,
     figs: dict | None = None,
+    plots_dir: str | None = None,
 ) -> str:
     """The editor's html (the template, `template_path`: `figs_editor_template` of workflow.yaml; its placeholders
     `__CFG__`, `__DEFAULTS__`, `__LAYOUT_PATH__`, `__HTML_PATH__`, `__HEADER__`, `__SIZE__`, `__MIN_GAP__`,
-    `__TITLE_ROOM__`), initialised with the figs layout config (normalised; paths relative to the repo root) and the
-    default titles (the labels of `figs`, the `figs` of to_pub.cfg: `get_title_defaults`)."""
+    `__TITLE_ROOM__`, `__PLOTS_DIR__`), initialised with the figs layout config (normalised; paths relative to the repo
+    root), the default titles (the labels of `figs`, the `figs` of to_pub.cfg: `get_title_defaults`) and the folder of
+    the review pngs shown as the boxes' previews (`plots_dir`, e.g. `results/<version>/plots`: relative to the html's
+    folder, POSIX; None: '', no previews)."""
+    import os
+
+    plots_rel = (
+        ""
+        if plots_dir is None
+        else Path(os.path.relpath(plots_dir, Path(html_path).parent)).as_posix()
+    )
     return (
         Path(template_path)
         .read_text()
@@ -276,6 +286,7 @@ def to_layout_html(
         .replace("__SIZE__", json.dumps(SIZE))
         .replace("__MIN_GAP__", json.dumps(MIN_GAP))
         .replace("__TITLE_ROOM__", json.dumps(TITLE_ROOM))
+        .replace("__PLOTS_DIR__", plots_rel)
     )
 
 
@@ -284,9 +295,10 @@ def to_layout_html_file(
     layout_path: str = LAYOUT_PATH,
     html_path: str = HTML_PATH,
     figs: dict | None = None,
+    plots_dir: str | None = None,
 ) -> str:
     """Write the editor (the template, `template_path`) from the figs layout config (the default titles: the labels
-    of `figs`, of to_pub.cfg)."""
+    of `figs`, of to_pub.cfg; the previews: the review pngs of `plots_dir`)."""
     Path(html_path).parent.mkdir(parents=True, exist_ok=True)
     Path(html_path).write_text(
         to_layout_html(
@@ -295,6 +307,7 @@ def to_layout_html_file(
             layout_path,
             html_path,
             figs=figs,
+            plots_dir=plots_dir,
         )
     )
     return html_path

@@ -138,7 +138,7 @@ def test_to_layout_html_template(tmp_path, monkeypatch):
     template = tmp_path / "figs_layout.html"
     template.write_text(
         "<script>const C = __CFG__, D = __DEFAULTS__, L = __LAYOUT_PATH__, H = __HTML_PATH__, "
-        "X = [__HEADER__, __SIZE__, __MIN_GAP__, __TITLE_ROOM__];</script>"
+        "X = [__HEADER__, __SIZE__, __MIN_GAP__, __TITLE_ROOM__], P = '__PLOTS_DIR__';</script>"
     )
     layout = tmp_path / "figs_layout.yaml"
     layout.write_text(yaml.safe_dump({"figs": {1: {"A": {"plots": [{}]}}}}))
@@ -150,7 +150,15 @@ def test_to_layout_html_template(tmp_path, monkeypatch):
         figs={1: {"A": {"label": "T", "plots": ["a.png"]}}},
     )
     s = html.read_text()
-    assert "__" not in s and '"ptitles": {"A": "T"}' in s
+    assert "__" not in s and '"ptitles": {"A": "T"}' in s and "P = ''" in s
+    ## the previews: the review pngs' folder, relative to the html's
+    to_layout_html_file(
+        str(template),
+        str(layout),
+        str(html),
+        plots_dir=str(tmp_path / "results/v1/plots"),
+    )
+    assert "P = '../results/v1/plots'" in html.read_text()
     ## --figs-editor without the key
     monkeypatch.chdir(tmp_path)
     (tmp_path / "workflow.yaml").write_text("phases: []\n")

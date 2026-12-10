@@ -1620,19 +1620,24 @@ def run_workflow(argv: list | None = None):
         return
     if args.figs_editor:
         from roux.workflow.figs_layout import HTML_PATH, to_layout_html_file
-        from roux.workflow.pub import read_pub_cfg
+        from roux.workflow.pub import read_pub_cfg, read_review_cfg
 
         if not cfg.get("figs_editor_template"):
             sys.exit(
                 "error: --figs-editor needs `figs_editor_template` in workflow.yaml"
             )
 
-        ## the default titles: the labels of the figs_path (its `${tag}`: the version of the git tag)
+        ## the default titles: the labels of the figs_path (its `${tag}`: the version of the git tag); the previews:
+        ## the review pngs of that version (as `review` makes them)
         figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
-        figs = (
-            read_pub_cfg(figs_path, tag=get_version()).get("figs")
+        tag = get_version()
+        figs, plots_dir = (
+            (
+                read_pub_cfg(figs_path, tag=tag).get("figs"),
+                read_review_cfg(figs_path, tag)[1] / "plots",
+            )
             if figs_path.exists()
-            else None
+            else (None, None)
         )
 
         print(
@@ -1641,6 +1646,7 @@ def run_workflow(argv: list | None = None):
                 args.layout or cfg.get("figs_layout_path", "to_docs/figs_layout.yaml"),
                 args.html or HTML_PATH,
                 figs=figs,
+                plots_dir=plots_dir,
             )
         )
         return
