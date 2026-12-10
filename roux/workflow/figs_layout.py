@@ -1,5 +1,5 @@
 """The figs layout config (`to_docs/figs_layout.yaml`) and its editor: a standalone, offline html page (no server, no
-external files; the template `roux/workflow/figs_layout.html`) to edit the layouts of the figures (the plots' areas; the
+external files; the template (`figs_editor_template` of workflow.yaml, kept in the repository)) to edit the layouts of the figures (the plots' areas; the
 titles shown, read-only: the labels of to_pub.cfg), opened directly in the browser: select (click, Shift/Ctrl+click, a drag box), move (drag,
 arrows), resize (handles), snap (grid, edges, Alt: off), align/distribute, edit texts (double-click), copy/paste,
 undo/redo (the page's Help).
@@ -174,7 +174,7 @@ def read_figs_layout(path: str = LAYOUT_PATH) -> dict:
 
 def to_yaml(cfg: dict) -> str:
     """The figs layout config (normalised) as its yaml: the boxes' keys and rects (no titles: the labels of
-    to_pub.cfg); the defaults left out (a figure's size if the default); the sizes rounded to 0.01. As the editor's `toYaml` (roux/workflow/figs_layout.html)."""
+    to_pub.cfg); the defaults left out (a figure's size if the default); the sizes rounded to 0.01. As the editor's `toYaml` (the template, `figs_editor_template`)."""
     key = lambda k: k if re.fullmatch(r"[A-Za-z0-9_]+", k) else json.dumps(k)
     nums = lambda a: "[" + ", ".join(f"{r2(float(v)):g}" for v in a) + "]"
     s = (
@@ -215,9 +215,6 @@ def get_editor_model(cfg: dict) -> dict:
     }
 
 
-TEMPLATE_PATH = Path(__file__).with_suffix(
-    ".html"
-)  ## the editor's template (html + js, standalone)
 HTML_PATH = "to_docs/figs_layout.html"
 
 
@@ -256,14 +253,18 @@ def get_title_defaults(figs: dict | None) -> dict:
 
 def to_layout_html(
     cfg: dict,
+    template_path: str,
     layout_path: str = LAYOUT_PATH,
     html_path: str = HTML_PATH,
     figs: dict | None = None,
 ) -> str:
-    """The editor's html (the template), initialised with the figs layout config (normalised; paths relative to the
-    repo root) and the default titles (the labels of `figs`, the `figs` of to_pub.cfg: `get_title_defaults`)."""
+    """The editor's html (the template, `template_path`: `figs_editor_template` of workflow.yaml; its placeholders
+    `__CFG__`, `__DEFAULTS__`, `__LAYOUT_PATH__`, `__HTML_PATH__`, `__HEADER__`, `__SIZE__`, `__MIN_GAP__`,
+    `__TITLE_ROOM__`), initialised with the figs layout config (normalised; paths relative to the repo root) and the
+    default titles (the labels of `figs`, the `figs` of to_pub.cfg: `get_title_defaults`)."""
     return (
-        TEMPLATE_PATH.read_text()
+        Path(template_path)
+        .read_text()
         .replace(
             "__DEFAULTS__",
             json.dumps(get_title_defaults(figs)).replace("<", "\\u003c"),
@@ -279,12 +280,22 @@ def to_layout_html(
 
 
 def to_layout_html_file(
-    layout_path: str = LAYOUT_PATH, html_path: str = HTML_PATH, figs: dict | None = None
+    template_path: str,
+    layout_path: str = LAYOUT_PATH,
+    html_path: str = HTML_PATH,
+    figs: dict | None = None,
 ) -> str:
-    """Write the editor from the figs layout config (the default titles: the labels of `figs`, of to_pub.cfg)."""
+    """Write the editor (the template, `template_path`) from the figs layout config (the default titles: the labels
+    of `figs`, of to_pub.cfg)."""
     Path(html_path).parent.mkdir(parents=True, exist_ok=True)
     Path(html_path).write_text(
-        to_layout_html(read_figs_layout(layout_path), layout_path, html_path, figs=figs)
+        to_layout_html(
+            read_figs_layout(layout_path),
+            template_path,
+            layout_path,
+            html_path,
+            figs=figs,
+        )
     )
     return html_path
 
@@ -295,5 +306,6 @@ if __name__ == "__main__":
     )
     parser.add_argument("--layout", default=LAYOUT_PATH, help="the figs layout config")
     parser.add_argument("--html", default=HTML_PATH, help="the editor")
+    parser.add_argument("--template", required=True, help="the editor's template")
     args = parser.parse_args()
-    print(to_layout_html_file(args.layout, args.html))
+    print(to_layout_html_file(args.template, args.layout, args.html))

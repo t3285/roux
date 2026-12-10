@@ -72,7 +72,8 @@ The paths are relative to the repository root, the current directory (`ROOT`): r
 from, e.g. the helper package's `modules`, as the step notebooks run), `index_path`, `index_roots`, `backup_path`,
 `stats_path`, `stats_docs` (both needed by `--stats`), `figs_layout_path`, `figs_output_path`,
 `figs_revision_output_path` (None: the figures with ids starting with R are ordinary ones), `figs_edits_path`,
-`figs_assets_path`, `figs_assets_source`, `test_logs_dir` (test/runs), `test_outputs`
+`figs_assets_path`, `figs_assets_source`, `figs_editor_template` (no default: the editor's html template, needed
+by `--figs-editor`), `test_logs_dir` (test/runs), `test_outputs`
 ([processed/test_{label}, processed/test_{label}_procd.yaml]: the outputs of a `--test-phase` run moved by `--bak`),
 `test_bak_dir` (processed/.bak). Without the `figs_path` file: a warning, nothing done (the commands that read it).
 """
@@ -1621,6 +1622,11 @@ def run_workflow(argv: list | None = None):
         from roux.workflow.figs_layout import HTML_PATH, to_layout_html_file
         from roux.workflow.pub import read_pub_cfg
 
+        if not cfg.get("figs_editor_template"):
+            sys.exit(
+                "error: --figs-editor needs `figs_editor_template` in workflow.yaml"
+            )
+
         ## the default titles: the labels of the figs_path (its `${tag}`: the version of the git tag)
         figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
         figs = (
@@ -1631,6 +1637,7 @@ def run_workflow(argv: list | None = None):
 
         print(
             to_layout_html_file(
+                ROOT / cfg["figs_editor_template"],
                 args.layout or cfg.get("figs_layout_path", "to_docs/figs_layout.yaml"),
                 args.html or HTML_PATH,
                 figs=figs,

@@ -128,3 +128,31 @@ def test_to_figure_titles(tmp_path):
         match="titles in the figs layout config \\(1B, 1B2\\): move them to to_pub.cfg",
     ):
         get_layout(raw)
+
+
+def test_to_layout_html_template(tmp_path, monkeypatch):
+    """The editor from the project's template (`figs_editor_template`); --figs-editor without it: an error."""
+    from roux.workflow.figs_layout import to_layout_html_file
+    from roux.workflow.phases import run_workflow
+
+    template = tmp_path / "figs_layout.html"
+    template.write_text(
+        "<script>const C = __CFG__, D = __DEFAULTS__, L = __LAYOUT_PATH__, H = __HTML_PATH__, "
+        "X = [__HEADER__, __SIZE__, __MIN_GAP__, __TITLE_ROOM__];</script>"
+    )
+    layout = tmp_path / "figs_layout.yaml"
+    layout.write_text(yaml.safe_dump({"figs": {1: {"A": {"plots": [{}]}}}}))
+    html = tmp_path / "out/editor.html"
+    to_layout_html_file(
+        str(template),
+        str(layout),
+        str(html),
+        figs={1: {"A": {"label": "T", "plots": ["a.png"]}}},
+    )
+    s = html.read_text()
+    assert "__" not in s and '"ptitles": {"A": "T"}' in s
+    ## --figs-editor without the key
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "workflow.yaml").write_text("phases: []\n")
+    with pytest.raises(SystemExit, match="needs `figs_editor_template`"):
+        run_workflow(["--figs-editor"])
