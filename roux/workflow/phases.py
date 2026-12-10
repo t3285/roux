@@ -4,13 +4,13 @@ Run the notebook workflow laid out in `workflow.yaml`.
 Usage (from the repository root):
 
     roux run-workflow                         # check only: reads files, runs nothing
-    roux run-workflow --only nbs_01_procby_stype
-    roux run-workflow --skip nbs_01_procby_stype_inter
-    roux run-workflow --from nbs_01_procby_stype_inter --to nbs_01_proced
+    roux run-workflow --only nbs_01_pre
+    roux run-workflow --skip nbs_02_ana
+    roux run-workflow --from nbs_02_ana --to nbs_03_out
     roux run-workflow --panels 2B,3C          # the phases that made these panels (the version's plots.yaml)
     roux run-workflow --go [selection]        # check, then run the selected phases, then the review files
     roux run-workflow --results [--test] [--run-label X]  # only the review files of the panels of that version
-    roux run-workflow --go --only nbs_00_pre/run_checks --variants method_random   # + a step run variant
+    roux run-workflow --go --only nbs_02_ana --variants method_random   # + a step run variant
     roux run-workflow --figs [1,S2] [--validate] [--force-layout]   # only the figures (all those of the layout config)
     roux run-workflow --go --figs [selection]             # as --go, then the figures
     roux run-workflow --backup [FOLDER] [--test] [--run-label X]   # only processed/<version> -> processed/<yyyymmdd>_<version>.tar.gz
@@ -56,8 +56,8 @@ the figure report and `--panels` join the two (`--panels` needs the version's pl
 Step run variants (`variants` of a phase: a list of params, e.g. `[{method: random}]`): the phase run again with them,
 after the phase, only when named with `--variants` (never in the default run). Each gets `run_variant_label`
 (`_<param>_<value>`..., e.g. `_method_random`; `get_variant_label`) as a param: the notebook writes the outputs of the
-steps that vary into folders parallel to the default ones, suffixed with it and `_checks` (a variant is a check; e.g.
-`priors_method_random_checks/`: renamed to the default's name, it would replace it).
+steps that vary into folders parallel to the default ones, suffixed with it (e.g. `priors_method_random/`; a
+variant must not replace the default's outputs).
 
 The check aborts (exit 1) if a notebook named in `workflow.yaml`, or a `run_tasks` target that the notebooks call
 inside this repository, is missing or doesn't parse. Targets outside the repository are only listed (external);
@@ -66,12 +66,15 @@ they aren't opened.
 The paths are relative to the repository root, the current directory (`ROOT`): run from it. The keys of
 `workflow.yaml` (besides `phases`), with their defaults: `figs_path` (to_pub.cfg), `plots_path`, `plots_roots`,
 `logs_dir`, `kernel`, `kernels`, `runs_log_path`, `runs_log_packages` ([roux]: the packages whose git state is logged),
-`steps_cmds` ([]: the names of the commands that a cell runs with `run_com`, shown as its step, e.g. `intom_cmd` ->
-`intom`), `extra_edges` ([]: [caller, step] notebook pairs called through a helper, not `run_tasks`; for
+`steps_cmds` ([]: the names of the commands that a cell runs with `run_com`, shown as its step, e.g. `tool_cmd` ->
+`tool`), `extra_edges` ([]: [caller, step] notebook pairs called through a helper, not `run_tasks`; for
 `--check-params`), `plots_cwd` (None: the root; the folder, relative to the root, that the saved plots are redrawn
 from, e.g. the helper package's `modules`, as the step notebooks run), `index_path`, `index_roots`, `backup_path`,
-`stats_path`, `stats_docs`, `figs_layout_path`, `figs_output_path`, `figs_revision_output_path`, `figs_edits_path`,
-`figs_assets_path`, `figs_assets_source`.
+`stats_path`, `stats_docs` (both needed by `--stats`), `figs_layout_path`, `figs_output_path`,
+`figs_revision_output_path` (None: the figures with ids starting with R are ordinary ones), `figs_edits_path`,
+`figs_assets_path`, `figs_assets_source`, `test_logs_dir` (test/runs), `test_outputs`
+([processed/test_{label}, processed/test_{label}_procd.yaml]: the outputs of a `--test-phase` run moved by `--bak`),
+`test_bak_dir` (processed/.bak). Without the `figs_path` file: a warning, nothing done (the commands that read it).
 """
 
 import argparse
@@ -557,8 +560,8 @@ def notebook_consts(nb_path: Path) -> dict:
 
 
 def cell_steps(src: str, consts: dict, steps_cmds: list = ()) -> str:
-    """The steps a code cell runs: its `run_tasks` targets (notebook names), and e.g. `intom` if it calls `intom_cmd`
-    with `run_com` (`steps_cmds`: the names of such commands, e.g. `[intom_cmd]`)."""
+    """The steps a code cell runs: its `run_tasks` targets (notebook names), and e.g. `tool` if it calls `tool_cmd`
+    with `run_com` (`steps_cmds`: the names of such commands, e.g. `[tool_cmd]`)."""
     tree = parse(src)
     steps = (
         [Path(t).name if t else s for t, s in run_tasks_targets(tree, consts)]
@@ -600,7 +603,7 @@ def tagged_failures(path: Path) -> list:
 
 
 ## the share of the machine for the tasks of a phase: the rest for the orchestrator (`run_workflow`, the run notebook)
-## and the system; runs/common/memwatch.py caps the run at the same memory
+## and the system
 CPUS_RESERVED = 1
 MEM_FRACTION = 0.9
 
@@ -672,12 +675,13 @@ def get_kernel_problem(name: str) -> str | None:
 def set_kernels(cfg: dict) -> None:
     """The kernels of `cfg['kernels']` ready in this venv, before anything runs: a missing or stale one (re)installed by
     its command, in this venv only (`--prefix`), so a checkout never uses another's kernel. The venv's kernels first
-    (`JUPYTER_PREFER_ENV_PATH`: also for the kernels and the commands that the runs start). Stops if one stays broken."""
+    (`JUPYTER_PREFER_ENV_PATH`: also for the kernels and the commands that the runs start). Stops if one stays broken.
+    No `kernels`: no check."""
     import os
     import shlex
     import subprocess
 
-    if sys.prefix == sys.base_prefix:
+    if cfg.get("kernels") and sys.prefix == sys.base_prefix:
         sys.exit(
             f"error: {sys.executable} is not a venv's python: run with this repo's (.venv/bin/python)"
         )
@@ -706,7 +710,7 @@ def run(cfg: dict, selected: list, tag: str):
     in the executed notebooks in `logs_dir`. The plots that each phase makes or remakes are recorded in the
     version's plots.yaml (`plots_path`; also when the phase fails).
 
-    A failing cell stops the run (exit 1), including a failed command run (e.g. intom): roux `run_com` raises on a non-zero exit,
+    A failing cell stops the run (exit 1), including a failed command run (`steps_cmds`): roux `run_com` raises on a non-zero exit,
     and `run_tasks` re-raises a failed step. Only cells tagged `raises-exception` are allowed to fail: if all the
     failed cells are such (`tagged_failures`), the phase is done and they are listed.
     """
@@ -1174,8 +1178,8 @@ def check_panels(cfg: dict, version: str, missing: bool = False) -> int:
     (`external_figs`) are listed, not counted.
 
     Usage:
-        roux run-workflow --check-panels v010_consistent             # exit 1 if a panel's plot is missing
-        roux run-workflow --check-panels v010_consistent --missing   # only the panels with something missing
+        roux run-workflow --check-panels v010             # exit 1 if a panel's plot is missing
+        roux run-workflow --check-panels v010 --missing   # only the panels with something missing
 
     Returns:
         int: the exit code: 1 if a panel's plot is missing or a review copy is stale.
@@ -1222,15 +1226,24 @@ def check_panels(cfg: dict, version: str, missing: bool = False) -> int:
 
 
 ## a phase as a test run (`--test-phase`; was tests/run_phase.py)
-def to_bak(label: str) -> list:
-    """Move `processed/test_<label>/` (+ its `_procd.yaml`) to `processed/.bak/<date>_test_<label>/`."""
+def to_bak(label: str, cfg: dict | None = None) -> list:
+    """Move the outputs of a test run (`test_outputs` of `cfg`, path templates with `{label}`; default
+    `processed/test_<label>/` and its `_procd.yaml`) to `<test_bak_dir>/<date>_test_<label>/` (default `processed/.bak`)."""
     import shutil
 
+    cfg = cfg or {}
     src = [
-        ROOT / f"processed/test_{label}",
-        ROOT / f"processed/test_{label}_procd.yaml",
+        ROOT / t.format(label=label)
+        for t in cfg.get(
+            "test_outputs",
+            ["processed/test_{label}", "processed/test_{label}_procd.yaml"],
+        )
     ]
-    dst = ROOT / f"processed/.bak/{datetime.now().strftime('%Y%m%d')}_test_{label}"
+    dst = (
+        ROOT
+        / cfg.get("test_bak_dir", "processed/.bak")
+        / f"{datetime.now().strftime('%Y%m%d')}_test_{label}"
+    )
     moved = []
     for p in src:
         if p.exists():
@@ -1248,17 +1261,18 @@ def run_phase(cfg: dict, args) -> None:
 
     Usage (from the repository root):
 
-        roux run-workflow --test-phase nbs_01_procby_stype lung -p 'sample_types=[cl]' -p 'sample_subsets=[Lung]'
-        roux run-workflow --test-phase nbs_01_pro_pert lung --params-file my_params.yaml
-        roux run-workflow --test-phase nbs_01_proced lung -p metadata_path=../processed/test_lung/metadata.yaml --run 01_x.ipynb
-        roux run-workflow --test-phase nbs_01_procby_stype lung --bak      # an existing processed/test_lung/ to .bak first
-        roux run-workflow --test-phase nbs_01_proced lung --results        # then the review files of the panels
+        roux run-workflow --test-phase nbs_01_pre small -p 'samples=[a,b]'
+        roux run-workflow --test-phase nbs_01_pre small --params-file my_params.yaml
+        roux run-workflow --test-phase nbs_02_ana small -p metadata_path=../processed/test_small/metadata.yaml --run 01_x.ipynb
+        roux run-workflow --test-phase nbs_01_pre small --bak      # an existing processed/test_small/ to .bak first
+        roux run-workflow --test-phase nbs_02_ana small --results  # then the review files of the panels
 
     - `-p key=value` (repeatable; the value is read as yaml) and `--params-file` (yaml) override the notebook's params;
       `test` and `run_label` are set unless given (`--no-test`: neither, e.g. for a step notebook).
-    - Logs: `test/runs/<phase>_<label>.log` and the executed notebook `.ipynb` (the git-ignored `test/` folder).
-    - `--bak`: before the run, `processed/test_<label>/` (and `processed/test_<label>_procd.yaml`) are moved to
-      `processed/.bak/<date>_test_<label>/` (a run skips the existing outputs, so this remakes them).
+    - Logs: `<test_logs_dir>/<phase>_<label>.log` and the executed notebook `.ipynb` (default `test/runs`).
+    - `--bak`: before the run, its outputs (`test_outputs`; default `processed/test_<label>/` and
+      `processed/test_<label>_procd.yaml`) are moved to `<test_bak_dir>/<date>_test_<label>/` (default `processed/.bak`;
+      a run skips the existing outputs, so this remakes them; `to_bak`).
     - `--results`: after the run, the review files of the panels of `processed/test_<label>/` in
       `results/test_<label>/plots/` (`review`: roux `to_review` of `to_pub.cfg`, `${tag}` = `test_<label>`; not all
       the panels expected: the missing ones listed).
@@ -1282,7 +1296,7 @@ def run_phase(cfg: dict, args) -> None:
         k, v = kv.split("=", 1)
         params[k] = yaml.safe_load(v)
     if args.bak:
-        for line in to_bak(args.label):
+        for line in to_bak(args.label, cfg):
             print("moved:", line)
 
     import papermill as pm
@@ -1290,7 +1304,7 @@ def run_phase(cfg: dict, args) -> None:
 
     nb = ROOT / args.phase / args.run
     assert nb.exists(), nb
-    logs = ROOT / "test/runs"
+    logs = ROOT / cfg.get("test_logs_dir", "test/runs")
     logs.mkdir(parents=True, exist_ok=True)
     stem = (
         f"{args.phase.strip('/').replace('/', '_')}_{Path(args.run).stem}_{args.label}"
@@ -1529,8 +1543,8 @@ def run_workflow(argv: list | None = None):
     ap.add_argument(
         "--bak",
         action="store_true",
-        help="with --test-phase: move an existing processed/test_<label>/ "
-        "to .bak first",
+        help="with --test-phase: move the outputs of an earlier test run (`test_outputs` of the workflow file, "
+        "default processed/test_<label>/) to `test_bak_dir` (processed/.bak) first",
     )
     ap.add_argument(
         "--save-stats",
@@ -1735,6 +1749,11 @@ def run_workflow(argv: list | None = None):
     ## the version: its plots (plots.yaml) for the figure report and `--panels`
     tag = get_version(args.test, args.run_label)
     figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
+    if not figs_path.exists():
+        print(
+            f"warning: {figs_path.relative_to(ROOT)} (figs_path) is absent: nothing done"
+        )
+        return
     panels = read_panels(figs_path)
     plots = read_plots(cfg, tag, required=bool(args.panels))
     external = (yaml.safe_load(figs_path.read_text()) or {}).get("external_figs") or []

@@ -58,3 +58,33 @@ def test_run_workflow_check(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         run_workflow(["--only", "nbs_01"])
     assert "run_tasks target missing: ./010_step.ipynb" in capsys.readouterr().out
+
+
+def test_run_workflow_other_repo(tmp_path, monkeypatch, capsys):
+    """A repository of the same layout: no figs_path file, no stats keys, no kernels; the test run's paths from
+    workflow.yaml."""
+    from roux.workflow import phases
+    from roux.workflow.stats import compose_stats
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ROUX_TAG", raising=False)
+    (tmp_path / "workflow.yaml").write_text("phases:\n- dir: nbs_00\n")
+    _nb(tmp_path / "nbs_00/run.ipynb", "x = 1")
+    ## G1: no to_pub.cfg: a warning, nothing done
+    phases.run_workflow([])
+    assert "to_pub.cfg (figs_path) is absent" in capsys.readouterr().out
+    ## G2: --stats without its keys
+    with pytest.raises(SystemExit, match="needs `stats_path`"):
+        compose_stats({}, "v1")
+    ## G4: no kernels: no venv check
+    monkeypatch.setattr(phases.sys, "base_prefix", phases.sys.prefix)
+    phases.set_kernels({})
+    with pytest.raises(SystemExit, match="not a venv's python"):
+        phases.set_kernels({"kernels": {"k": "true"}})
+    ## G3: the outputs of a test run moved by --bak
+    (tmp_path / "out/t_a").mkdir(parents=True)
+    moved = phases.to_bak(
+        "a", {"test_outputs": ["out/t_{label}", "out/missing"], "test_bak_dir": "bak"}
+    )
+    assert len(moved) == 1 and moved[0].startswith("out/t_a -> bak/")
+    assert not (tmp_path / "out/t_a").exists()

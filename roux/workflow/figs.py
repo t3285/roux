@@ -815,7 +815,8 @@ def compose_figs(
     (the "adjusted" layout; `force_layout`: the "desired" one as is, the plots' own margins). First: the review copies
     of their panels as their sources (`check_review`). Only the warnings and errors shown, unless `verbose` (also the
     plots' own output, the assets written and the adjusted layout). The figures of one file and no layout entry
-    (`get_single_figs`; e.g. S2): the plot as is, not composed (the letter's, R<n>: into `figs_revision_output_path`).
+    (`get_single_figs`; e.g. S2): the plot as is, not composed (the letter's, R<n>: into `figs_revision_output_path`,
+    if set).
     Returns the paths. The plots redrawn from `plots_cwd` of `cfg` (relative to the root; None: the root). The review
     copies: checked first by `roux run-workflow --figs` (`check_review`). `failed`: a list that gets the errors of
     the plots not drawn and the edits failed (the figures saved with those areas blank or unedited)."""
@@ -846,7 +847,7 @@ def compose_figs(
         if verbose:
             print(f"asset: {Path(p).relative_to(ROOT)}")
     kws = read_pub_cfg(ROOT / cfg.get("figs_path", "to_pub.cfg"), tag=tag)
-    ## the saved plots that can't be redrawn here (e.g. the chrov gene views) as assets: their pdfs (if newer) -> svgs
+    ## the saved plots that can't be redrawn here (e.g. made with a package not in the environment) as assets: their pdfs (if newer) -> svgs
     from roux.workflow.figs_assets import to_plot_assets
 
     for p in to_plot_assets(kws.get("plot_assets"), assets_dir, root=str(ROOT)):
@@ -889,17 +890,16 @@ def compose_figs(
     out = ROOT / cfg.get(
         "figs_output_path", "to_docs/figs"
     )  ## the latest only (no versioned folders)
+    ## the letter's figures (R<n>): only if `figs_revision_output_path` is set; else ordinary figures
+    rev = cfg.get("figs_revision_output_path")
+    is_rev = lambda f: rev is not None and f.startswith("R")  # noqa: E731
     paths = []
     for f, (panel, plot) in singles.items():
         if figs and f not in figs:
             continue
         ## the letter's figures (R<n>): as their plot's review id (`R2A1`), into `figs_revision_output_path`
-        if f.startswith("R"):
-            stem = (
-                ROOT
-                / cfg.get("figs_revision_output_path", "to_docs/revision/plots")
-                / f"{f}{panel}1"
-            )
+        if is_rev(f):
+            stem = ROOT / rev / f"{f}{panel}1"
         else:
             stem = out / f"fig{f}"
         ps = to_single_figure(
@@ -916,11 +916,7 @@ def compose_figs(
             layouts[f],
             kws["figs"],
             ## the letter's (R<n>), composed: as fig<id> into `figs_revision_output_path`
-            str(
-                ROOT / cfg.get("figs_revision_output_path", "to_docs/revision/plots")
-                if f.startswith("R")
-                else out
-            ),
+            str(ROOT / rev if is_rev(f) else out),
             root=str(ROOT),
             validate=validate,
             edits_path=edits_path,

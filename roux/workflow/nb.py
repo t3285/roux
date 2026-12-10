@@ -640,7 +640,7 @@ def to_nb_kernel(
             return kernel
 
 
-## edits of notebook cells by exact text (was parcansplice's to_roux/workflow_nb.py)
+## edits of notebook cells by exact text
 class NbEditor:
     """
     Edits of a notebook's cells by exact text, saved on exit (if any edit and no error).

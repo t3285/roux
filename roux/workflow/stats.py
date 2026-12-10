@@ -195,7 +195,7 @@ def to_docs_stats(
 
 def to_stats_from_data(plot_path: Path, func: str) -> dict:
     """A saved plot's stats from its saved data (`<plot>/data.pqt` or `.tsv`, `config.yaml`) by `func`
-    (`<module>.<function>`, importable (e.g. from the repository root), e.g. `modules.stats.plots.get_stats_counts`: `(data, kws_plot) -> dict`, the
+    (`<module>.<function>`, importable (e.g. from the repository root), e.g. `mypkg.stats.get_stats_counts`: `(data, kws_plot) -> dict`, the
     same the step gives to `to_plot(stats=...)`), added to `<plot>/stats.yaml` (rewire-only: no replot; flat keys; an
     existing key with another value: an error)."""
     import importlib
@@ -266,6 +266,11 @@ def compose_stats(cfg: dict, tag: str) -> list:
     from roux.workflow.phases import ROOT
     from roux.workflow.pub import drop_assets, read_pub_cfg
 
+    import sys
+
+    for k in ["stats_path", "stats_docs"]:
+        if not cfg.get(k):
+            sys.exit(f"error: --stats needs `{k}` in workflow.yaml")
     kws = read_pub_cfg(ROOT / cfg.get("figs_path", "to_pub.cfg"), tag=tag)
     return to_docs_stats(
         figs=drop_assets(kws["figs"]),

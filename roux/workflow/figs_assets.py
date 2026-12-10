@@ -8,7 +8,7 @@ Usage (from the repo root): `roux run-workflow --assets [<pdf>] [<assets dir>] [
 newer than its pages' svgs, unless `--force`; `roux run-workflow --figs` runs it too). Other svgs in the assets dir (not
 from the pdf) are kept as they are.
 
-Also saved plots that can't be redrawn here (e.g. the chrov gene views), as assets: the `plot_assets` of `to_pub.cfg`
+Also saved plots that can't be redrawn here (e.g. made with a package not in the environment), as assets: the `plot_assets` of `to_pub.cfg`
 ({name: the plot's pdf}) -> `<assets dir>/<name>.svg` (`to_plot_assets`; run by `roux run-workflow --figs`).
 """
 
@@ -152,7 +152,7 @@ def to_assets(
 def to_plot_assets(
     plots: dict, output_dir: str = ASSETS_DIR, root: str = ".", force: bool = False
 ) -> list:
-    """Saved plots that can't be redrawn here (e.g. the chrov gene views: `chrov` not in the environment) as assets:
+    """Saved plots that can't be redrawn here (e.g. made with a package not in the environment) as assets:
     `plots` {name: the plot's pdf, relative to `root`} -> `<output_dir>/<name>.svg` (its first page, text as paths, the
     white page background dropped). Only if the svg is missing or older than the pdf, unless `force`; a missing pdf:
     an error. Returns the paths written."""
