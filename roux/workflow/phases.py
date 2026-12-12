@@ -1620,7 +1620,7 @@ def run_workflow(argv: list | None = None):
         return
     if args.figs_editor:
         from roux.workflow.figs_layout import HTML_PATH, to_layout_html_file
-        from roux.workflow.pub import read_pub_cfg, read_review_cfg
+        from roux.workflow.pub import read_pub_cfg
 
         if not cfg.get("figs_editor_template"):
             sys.exit(
