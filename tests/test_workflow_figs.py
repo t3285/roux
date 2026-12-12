@@ -206,23 +206,49 @@ def test_set_svg_assets_invalid(tmp_path):
         )
 
 
-def test_get_text_collisions():
+def test_get_text_collisions(tmp_path):
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from roux.workflow.figs import get_text_collisions
+    from roux.workflow.figs import add_label, get_area_subfig, get_text_collisions
 
-    fig, ax = plt.subplots(figsize=(4, 4))
+    size = [6, 4]
+    fig = plt.figure(figsize=size)
+    sa = get_area_subfig(fig, [0.5, 1, 2.5, 2.5], size)
+    sa._figs_box = "A1"
+    ax = sa.subplots()
     ax.set_axis_off()  ## no tick labels
     ax.text(0.5, 0.5, "first text", transform=ax.transAxes)
     ax.text(0.52, 0.5, "second text", transform=ax.transAxes)
     ax.text(0.1, 0.1, "apart", transform=ax.transAxes)
+    for y in [0.8, 0.82, 0.84, 0.86]:  ## a column of identical texts, close rows
+        ax.text(0.9, y, r"$\approx$", transform=ax.transAxes)
+    ## the composer's: a two-line plot title into its panel's title
+    add_label(fig, 1.75, 1, size, "plot\ntitle", ha="center", name="A1 (title)")
+    add_label(fig, 1.75, 0.8, size, "panel title", ha="center", name="A (title)")
+    sb = get_area_subfig(fig, [3.5, 1, 2, 1], size)
+    sb._figs_box = "A2"
+    ax = sb.subplots()
+    ax.barh([f"cat{i}" for i in range(30)], range(30))  ## crowded y tick labels
+    ax.set_xticks([])
     fig.canvas.draw()
-    out = get_text_collisions(fig, [{"id": "A", "rect": [0, 0, 4, 4]}])
+    out = get_text_collisions(fig)
+    fig.savefig(tmp_path / "f.png", dpi=300)
+    fig.savefig(
+        tmp_path / "f.svg", dpi=300
+    )  ## its draw at 72 dpi: measured again at the figure's
+    assert get_text_collisions(fig) == out
     plt.close(fig)
-    assert out == ["A 'first text' / A 'second text'"]
+    assert set(out[:2]) == {
+        "A1 'first text' / A1 'second text'",
+        "A1 (title) 'plot title' / A (title) 'panel title'",
+    }
+    assert len(out) == 4 and set(out[2:]) == {
+        "A2: 30 y tick labels overlap each other ('cat0', 'cat1', 'cat2', 'cat3', 'cat4', ...)",
+        "A1: 4 '$\\\\approx$' texts overlap each other",
+    }
 
 
 def test_get_title_defaults_labels_hidden():

@@ -153,12 +153,16 @@ def add_label(
     text: str,
     ha: str = "left",
     fontsize: float = FONTSIZE,
-) -> None:
-    """A text above a point (x, y from the top-left of the page, in the units of `size`), `LABEL_GAP` above it."""
+    name: str | None = None,
+):
+    """A text above a point (x, y from the top-left of the page, in the units of `size`), `LABEL_GAP` above it;
+    `name`: its name in the messages (`get_text_collisions`, e.g. `C (title)`)."""
     W, H = size
-    fig.text(
+    t = fig.text(
         x / W, 1 - (y - LABEL_GAP) / H, text, ha=ha, va="bottom", fontsize=fontsize
     )
+    t._figs_name = name
+    return t
 
 
 def get_plot_key(plot: str, tag: str | None = None) -> str:
@@ -388,8 +392,12 @@ def to_figure(
                     box_title,
                     ha="center",
                     fontsize=fontsize,
+                    name=f"{box.get('id')} (title)",
                 )
             subfig = get_area_subfig(fig, box["rect"], size)
+            subfig._figs_box = box.get(
+                "id"
+            )  ## its texts' name in the messages (`get_text_collisions`)
             e, w = plot_panel(
                 [subfig],
                 [plot],
@@ -454,11 +462,18 @@ def to_figure(
             x0 = min(r[0] for _, r in prs)
             x1 = max(r[0] + r[2] for _, r in prs)
             y = min(r[1] for _, r in prs) - fontsize / 72 * PANEL_TITLE_LINE
-            add_label(fig, x0, y, size, panel, fontsize=fontsize)
+            add_label(fig, x0, y, size, panel, fontsize=fontsize, name=f"{panel} (id)")
             title = defaults.get("ptitles", {}).get(panel)
             if title:
                 add_label(
-                    fig, (x0 + x1) / 2, y, size, title, ha="center", fontsize=fontsize
+                    fig,
+                    (x0 + x1) / 2,
+                    y,
+                    size,
+                    title,
+                    ha="center",
+                    fontsize=fontsize,
+                    name=f"{panel} (title)",
                 )
             missing = [
                 p for p in panels_cfg[panel]["plots"] if p not in {p_ for p_, _ in prs}
@@ -503,28 +518,42 @@ def to_figure(
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     paths = [f"{output_dir}/fig{fig_id}.{ext}" for ext in ["png", "svg"]]
     to_figure_files(fig, paths)
-    for s in get_text_collisions(fig, boxes):  ## warnings only (also with `validate`)
+    for s in get_text_collisions(fig):  ## warnings only (also with `validate`)
         logger.warning(f"figure {fig_id}: texts overlap: {s}")
     return fig, paths
 
 
-def get_text_collisions(fig, boxes: list, min_pt: float = 1.0) -> list:
-    """The pairs of the figure's drawn texts that overlap (by more than `min_pt` in both directions; after a draw),
-    each text named by its box (the nearest of `boxes`, e.g. `C2`) and its start: ["C2 'a' / C3 'b'"]."""
+def get_text_collisions(fig, min_pt: float = 1.0) -> list:
+    """The overlapping pairs of the figure's drawn texts (by more than `min_pt` in both directions), measured on a draw
+    at the figure's dpi (not the state a save left). A text named by its box (its subfigure's `_figs_box`, e.g. `C2`)
+    or its own `_figs_name` (the composer's, e.g. `C (title)`), and its start; the tick labels of one axis overlapping
+    each other: one line per axis, as a box's identical texts (e.g. a column of '$\\approx$'). ["C2 'a' / C3 'b'",
+    "C1: 28 y tick labels overlap each other ('ACC', ...)", "C1: 26 '$\\approx$' texts overlap each other"]."""
     from matplotlib.text import Text
 
-    r, k, H = fig.canvas.get_renderer(), fig.dpi, fig.get_size_inches()[1]
-    hidden = (
-        set()
-    )  ## the tick labels not drawn: of the axes off, the ticks out of the view
+    fig.canvas.draw()  ## the positions as saved (a save at another dpi, e.g. the svg's 72, leaves its own)
+    r = fig.canvas.get_renderer()
+
+    def owner(a):  ## the box of the (sub)figure an artist is in
+        f = a.figure
+        while f is not None and not hasattr(f, "_figs_box"):
+            f = getattr(f, "_parent", None)
+        return getattr(f, "_figs_box", "")
+
+    hidden, ticks = (
+        set(),
+        {},
+    )  ## the tick labels not drawn (axes off, out of the view); the drawn: their axis
     for ax in fig.get_axes():
-        for axis in [ax.xaxis, ax.yaxis]:
+        for xy, axis in [("x", ax.xaxis), ("y", ax.yaxis)]:
             on = ax.get_visible() and ax.axison and axis.get_visible()
             drawn = set(axis._update_ticks()) if on else set()
-            ticks = axis.get_major_ticks() + axis.get_minor_ticks()
-            hidden |= {
-                t for tk in ticks if tk not in drawn for t in [tk.label1, tk.label2]
-            }
+            for tk in axis.get_major_ticks() + axis.get_minor_ticks():
+                for t in [tk.label1, tk.label2]:
+                    if tk in drawn:
+                        ticks[t] = (owner(ax), f"{xy} tick labels", id(axis))
+                    else:
+                        hidden.add(t)
     texts = [
         (t, t.get_window_extent(r))
         for t in fig.findobj(Text)
@@ -534,24 +563,41 @@ def get_text_collisions(fig, boxes: list, min_pt: float = 1.0) -> list:
         and (t.axes is None or t.axes.get_visible())
     ]
 
-    def name(t, b):  ## the nearest box to the text's centre (in, from the top-left)
-        x, y = (b.x0 + b.x1) / 2 / k, H - (b.y0 + b.y1) / 2 / k
-
-        def dist(q):  ## 0 inside the box
-            return max(q[0] - x, 0, x - q[0] - q[2]) + max(q[1] - y, 0, y - q[1] - q[3])
-
-        box = min(boxes, key=lambda bx: dist(bx["rect"]))["id"] if boxes else ""
+    def short(t):
         s = " ".join(t.get_text().split())
-        return f"{box} {s[:30] + '...' * (len(s) > 30)!r}"
+        return repr(s[:30] + "..." * (len(s) > 30))
 
-    d = min_pt * k / 72
-    return [
-        f"{name(a, ba)} / {name(b, bb)}"
-        for i, (a, ba) in enumerate(texts)
-        for b, bb in texts[i + 1 :]
-        if min(ba.x1, bb.x1) - max(ba.x0, bb.x0) > d
-        and min(ba.y1, bb.y1) - max(ba.y0, bb.y0) > d
-    ]
+    def box(t):
+        return getattr(t, "_figs_name", None) or owner(t)
+
+    def name(t):
+        return f"{box(t)} {short(t)}"
+
+    def group(
+        t,
+    ):  ## a run's key: an axis's tick labels, a box's identical texts (e.g. a column of '$\approx$')
+        return ticks.get(t) or (box(t), f"{short(t)} texts", None)
+
+    d = min_pt * fig.dpi / 72
+    out, crowded = [], {}  ## crowded: a group -> its texts overlapping each other
+    for i, (a, ba) in enumerate(texts):
+        for b, bb in texts[i + 1 :]:
+            if (
+                min(ba.x1, bb.x1) - max(ba.x0, bb.x0) <= d
+                or min(ba.y1, bb.y1) - max(ba.y0, bb.y0) <= d
+            ):
+                continue
+            if group(a) == group(b):
+                crowded.setdefault(group(a), {}).update({a: None, b: None})
+            else:
+                out.append(f"{name(a)} / {name(b)}")
+    for (b, kind, axis), ts in crowded.items():
+        ls = [short(t) for t in ts]
+        out.append(
+            f"{b}: {len(ls)} {kind} overlap each other"
+            + (f" ({', '.join(ls[:5])}" + ", ..." * (len(ls) > 5) + ")") * bool(axis)
+        )
+    return out
 
 
 def to_single_figure(
