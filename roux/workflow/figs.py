@@ -503,7 +503,55 @@ def to_figure(
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     paths = [f"{output_dir}/fig{fig_id}.{ext}" for ext in ["png", "svg"]]
     to_figure_files(fig, paths)
+    for s in get_text_collisions(fig, boxes):  ## warnings only (also with `validate`)
+        logger.warning(f"figure {fig_id}: texts overlap: {s}")
     return fig, paths
+
+
+def get_text_collisions(fig, boxes: list, min_pt: float = 1.0) -> list:
+    """The pairs of the figure's drawn texts that overlap (by more than `min_pt` in both directions; after a draw),
+    each text named by its box (the nearest of `boxes`, e.g. `C2`) and its start: ["C2 'a' / C3 'b'"]."""
+    from matplotlib.text import Text
+
+    r, k, H = fig.canvas.get_renderer(), fig.dpi, fig.get_size_inches()[1]
+    hidden = (
+        set()
+    )  ## the tick labels not drawn: of the axes off, the ticks out of the view
+    for ax in fig.get_axes():
+        for axis in [ax.xaxis, ax.yaxis]:
+            on = ax.get_visible() and ax.axison and axis.get_visible()
+            drawn = set(axis._update_ticks()) if on else set()
+            ticks = axis.get_major_ticks() + axis.get_minor_ticks()
+            hidden |= {
+                t for tk in ticks if tk not in drawn for t in [tk.label1, tk.label2]
+            }
+    texts = [
+        (t, t.get_window_extent(r))
+        for t in fig.findobj(Text)
+        if t.get_visible()
+        and t.get_text().strip()
+        and t not in hidden
+        and (t.axes is None or t.axes.get_visible())
+    ]
+
+    def name(t, b):  ## the nearest box to the text's centre (in, from the top-left)
+        x, y = (b.x0 + b.x1) / 2 / k, H - (b.y0 + b.y1) / 2 / k
+
+        def dist(q):  ## 0 inside the box
+            return max(q[0] - x, 0, x - q[0] - q[2]) + max(q[1] - y, 0, y - q[1] - q[3])
+
+        box = min(boxes, key=lambda bx: dist(bx["rect"]))["id"] if boxes else ""
+        s = " ".join(t.get_text().split())
+        return f"{box} {s[:30] + '...' * (len(s) > 30)!r}"
+
+    d = min_pt * k / 72
+    return [
+        f"{name(a, ba)} / {name(b, bb)}"
+        for i, (a, ba) in enumerate(texts)
+        for b, bb in texts[i + 1 :]
+        if min(ba.x1, bb.x1) - max(ba.x0, bb.x0) > d
+        and min(ba.y1, bb.y1) - max(ba.y0, bb.y0) > d
+    ]
 
 
 def to_single_figure(

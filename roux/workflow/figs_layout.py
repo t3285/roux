@@ -25,7 +25,8 @@ form of the `figs` of `to_pub.cfg` (its entries can be pasted, their plot paths 
           - rect: [x, y, width, height]   # from the top-left of the page; optional (none: a square in a grid)
 
 The titles: the labels of to_pub.cfg only (a panel's `label`, a plot's of the panel's `labels`; `get_title_defaults`;
-an empty or null label: no title), not in this config (a `title` here: an error, `get_layout`). The editor shows them,
+an empty or null label: no title; a panel's `labels_hidden`, its plots' positions (1-based): their labels not drawn as
+titles, kept for the pub repository), not in this config (a `title` here: an error, `get_layout`). The editor shows them,
 read-only.
 
 A box's id (in the editor, the composition's messages) is the review files' (`results/<version>/plots/fig<id>`): the
@@ -220,10 +221,12 @@ HTML_PATH = "to_docs/figs_layout.html"
 
 def get_title_defaults(figs: dict | None) -> dict:
     """
-    The titles of the boxes and the panels: the labels of the `figs` of to_pub.cfg (an empty label: no title).
+    The titles of the boxes and the panels: the labels of the `figs` of to_pub.cfg (an empty label: no title; a
+    panel's `labels_hidden`, its plots' positions (1-based, as the box ids `C1`, `C2`; `[1]` for a panel of one
+    plot): their labels not drawn as titles, kept in to_pub.cfg for the pub repository).
 
     Parameters:
-        figs (dict): the `figs` of to_pub.cfg (`{fig: {label, panel: {label, labels, plots}}}`).
+        figs (dict): the `figs` of to_pub.cfg (`{fig: {label, panel: {label, labels, labels_hidden, plots}}}`).
 
     Returns:
         defaults (dict): `{fig: {ptitles: {panel: its label}, titles: {box id: its plot's label}}}`; the box ids as
@@ -242,8 +245,9 @@ def get_title_defaults(figs: dict | None) -> dict:
             if panel.get("label") is not None:
                 d["ptitles"][str(pid)] = str(panel["label"])
             plots = panel.get("plots") or []
+            hidden = {int(k) for k in panel.get("labels_hidden") or []}
             for k, t in enumerate(panel.get("labels") or []):
-                if t is not None and k < len(plots):
+                if t is not None and k < len(plots) and k + 1 not in hidden:
                     d["titles"][str(pid) if len(plots) == 1 else f"{pid}{k + 1}"] = str(
                         t
                     )

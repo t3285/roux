@@ -204,3 +204,38 @@ def test_set_svg_assets_invalid(tmp_path):
         set_svg_assets(
             str(tmp_path / "fig.svg"), [(str(tmp_path / "asset.svg"), (0, 0, 1, 1))]
         )
+
+
+def test_get_text_collisions():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from roux.workflow.figs import get_text_collisions
+
+    fig, ax = plt.subplots(figsize=(4, 4))
+    ax.set_axis_off()  ## no tick labels
+    ax.text(0.5, 0.5, "first text", transform=ax.transAxes)
+    ax.text(0.52, 0.5, "second text", transform=ax.transAxes)
+    ax.text(0.1, 0.1, "apart", transform=ax.transAxes)
+    fig.canvas.draw()
+    out = get_text_collisions(fig, [{"id": "A", "rect": [0, 0, 4, 4]}])
+    plt.close(fig)
+    assert out == ["A 'first text' / A 'second text'"]
+
+
+def test_get_title_defaults_labels_hidden():
+    from roux.workflow.figs_layout import get_title_defaults
+
+    figs = {
+        1: {
+            "E": {
+                "labels": ["Exon deletions", "b"],
+                "labels_hidden": [1],
+                "plots": ["p1", "p2"],
+            },
+            "F": {"labels": ["one"], "labels_hidden": [1], "plots": ["p3"]},
+        }
+    }
+    assert get_title_defaults(figs)["1"]["titles"] == {"E2": "b"}
