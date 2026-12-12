@@ -75,7 +75,9 @@ from, e.g. the helper package's `modules`, as the step notebooks run), `index_pa
 `figs_assets_path`, `figs_assets_source`, `figs_editor_template` (no default: the editor's html template, needed
 by `--figs-editor`), `test_logs_dir` (test/runs), `test_outputs`
 ([processed/test_{label}, processed/test_{label}_procd.yaml]: the outputs of a `--test-phase` run moved by `--bak`),
-`test_bak_dir` (processed/.bak). Without the `figs_path` file: a warning, nothing done (the commands that read it).
+`test_bak_dir` (processed/.bak). Without the `figs_path` file: the phases only (the check, `--go` and the selection
+without panels); `--results`, `--figs`, `--stats` and the review after `--go`: skipped (a warning); `--panels`,
+`--check-panels`: an error.
 """
 
 import argparse
@@ -524,11 +526,13 @@ def print_report(report: dict):
     print("Plan:")
     print("\n".join(report["lines"]))
     print(
-        f"\nFigures (the figs of the figs_path; the plots of {report['tag']}: plots.yaml):"
+        "\nFigures: none (no figs_path file)"
+        if report["figs"] is False
+        else f"\nFigures (the figs of the figs_path; the plots of {report['tag']}: plots.yaml):"
     )
     if report["figs"] is None:
         print(f"  plots.yaml of {report['tag']} not found: run the phases first")
-    else:
+    elif report["figs"]:
         for k, v in report["figs"].items():
             if k == "plots not in the figs_path":
                 print(
@@ -1597,9 +1601,15 @@ def run_workflow(argv: list | None = None):
     args = ap.parse_args(argv)
 
     cfg = read_workflow(Path(args.workflow))
+    ## without the figs_path file: the phases only (no panels); the figure parts skipped
+    figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
+    figs_rel = figs_path.relative_to(ROOT)
+    has_figs = figs_path.exists()
     ## the checks and the tools: each runs alone
     if args.check_params:
         sys.exit(check_params(cfg, args.workflow, out=args.out))
+    if args.check_panels and not has_figs:
+        sys.exit(f"error: --check-panels needs {figs_rel} (figs_path), absent")
     if args.check_panels:
         sys.exit(check_panels(cfg, args.check_panels, missing=args.missing))
     if args.test_phase:
@@ -1722,6 +1732,19 @@ def run_workflow(argv: list | None = None):
         for p in to_indices(cfg, tag):
             print(f"index ({tag}): {p}")
         return
+    if not has_figs:
+        if args.panels:
+            sys.exit(f"error: --panels needs {figs_rel} (figs_path), absent")
+        skipped = [f"--{k}" for k in ("results", "figs", "stats") if getattr(args, k)]
+        skipped += ["the review"] * bool(args.go and not args.no_results)
+        if skipped:
+            print(
+                f"warning: {figs_rel} (figs_path) is absent: {', '.join(skipped)} skipped"
+            )
+        if skipped and not args.go and args.backup is None:
+            return  ## only figure commands: nothing else to do
+        args.results = args.figs = args.stats = None
+        args.no_results = True
 
     def get_backup_path(tag: str) -> Path:
         """The folder of --backup: the one given, else the version's outputs (`backup_path`, `processed/${tag}`)."""
@@ -1761,19 +1784,19 @@ def run_workflow(argv: list | None = None):
         return
     ## the version: its plots (plots.yaml) for the figure report and `--panels`
     tag = get_version(args.test, args.run_label)
-    figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
-    if not figs_path.exists():
-        print(
-            f"warning: {figs_path.relative_to(ROOT)} (figs_path) is absent: nothing done"
-        )
-        return
-    panels = read_panels(figs_path)
+    panels = read_panels(figs_path) if has_figs else {}
     plots = read_plots(cfg, tag, required=bool(args.panels))
-    external = (yaml.safe_load(figs_path.read_text()) or {}).get("external_figs") or []
+    external = (
+        (yaml.safe_load(figs_path.read_text()) or {}).get("external_figs") or []
+        if has_figs
+        else []
+    )
     selected = select(cfg["phases"], args, panel_phases(panels, plots or {}))
     for line in set_parallel(selected):
         print(line)
     report = check(cfg, selected, panels, plots, external, tag)
+    if not has_figs:
+        report["figs"] = False  ## no figure report
     if not args.go or report["errors"]:
         print_report(report)
     else:

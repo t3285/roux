@@ -70,9 +70,19 @@ def test_run_workflow_other_repo(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("ROUX_TAG", raising=False)
     (tmp_path / "workflow.yaml").write_text("phases:\n- dir: nbs_00\n")
     _nb(tmp_path / "nbs_00/run.ipynb", "x = 1")
-    ## G1: no to_pub.cfg: a warning, nothing done
+    ## G1, P29: no to_pub.cfg: the phases only (the check passes, no figure report); the figure parts skipped
     phases.run_workflow([])
-    assert "to_pub.cfg (figs_path) is absent" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "- nbs_00  figs: -" in out and "Figures: none (no figs_path file)" in out
+    assert "Check passed. Add --go" in out
+    phases.run_workflow(["--results"])
+    assert (
+        "to_pub.cfg (figs_path) is absent: --results skipped" in capsys.readouterr().out
+    )
+    with pytest.raises(SystemExit, match="--panels needs to_pub.cfg"):
+        phases.run_workflow(["--panels", "1A"])
+    with pytest.raises(SystemExit, match="--check-panels needs to_pub.cfg"):
+        phases.run_workflow(["--check-panels", "v1"])
     ## G2: --stats without its keys
     with pytest.raises(SystemExit, match="needs `stats_path`"):
         compose_stats({}, "v1")

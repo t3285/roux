@@ -802,6 +802,9 @@ def run_tasks(
     Notes:
         Slurm script is created even if runner=='bash'
 
+        `runner='py'` with a `.py` script: in-process, its `run(**params)` per params, in order (no kernel; not
+        inferred: the default for a `.py` stays `bash`).
+
         `kernel` is used by every runner (for `bash` and `slurm`, as papermill's `--kernel`); if None, the
         notebooks run with the kernel in their metadata.
 
@@ -980,6 +983,19 @@ def run_tasks(
 
     if len(params) == 0:
         return
+
+    if runner.startswith("py") and script_type == "py":
+        ## in-process: the script's `run(**pms)`, per params in order (no kernel; an error propagates)
+        from roux.workflow.function import import_from_file
+
+        if isinstance(params, dict):
+            params = list(params.values())
+        for pms in tqdm(params, disable=len(params) <= 1):
+            import_from_file(script_path).run(**pms)
+        if wd_path != cwd_path:
+            ## back to current work dir
+            os.chdir(cwd_path)
+        return pd.Series(params).to_frame("params")["params"]
 
     kws_runner["verbose"] = verbose
 
