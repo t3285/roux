@@ -164,3 +164,43 @@ def test_to_layout_html_template(tmp_path, monkeypatch):
     (tmp_path / "workflow.yaml").write_text("phases: []\n")
     with pytest.raises(SystemExit, match="needs `figs_editor_template`"):
         run_workflow(["--figs-editor"])
+
+
+def test_set_svg_assets_inkscape_namespaces(tmp_path):
+    """An Inkscape asset: its root's namespace declarations kept on its group (the figure stays well-formed xml)."""
+    import xml.etree.ElementTree as ET
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from roux.workflow.figs import set_svg_assets
+
+    fig, ax = plt.subplots(figsize=(2, 2))
+    ax.plot([0, 1], [0, 1])
+    fig.savefig(tmp_path / "fig.svg")
+    plt.close(fig)
+    (tmp_path / "asset.svg").write_text(
+        '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"'
+        ' xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"'
+        ' xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" viewBox="0 0 10 10">'
+        '<sodipodi:namedview id="nv" inkscape:zoom="1"/><text id="t" inkscape:label="a">A</text></svg>'
+    )
+    set_svg_assets(
+        str(tmp_path / "fig.svg"), [(str(tmp_path / "asset.svg"), (0, 0, 72, 72))]
+    )
+    ET.parse(tmp_path / "fig.svg")
+
+
+def test_set_svg_assets_invalid(tmp_path):
+    from roux.workflow.figs import set_svg_assets
+
+    (tmp_path / "fig.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+    (tmp_path / "asset.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><foo:bar/></svg>'
+    )
+    with pytest.raises(ValueError, match="fig.svg"):
+        set_svg_assets(
+            str(tmp_path / "fig.svg"), [(str(tmp_path / "asset.svg"), (0, 0, 1, 1))]
+        )

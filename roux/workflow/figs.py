@@ -640,14 +640,25 @@ def set_svg_assets(path: str, assets: list) -> str:
             y0 + ((y1 - y0) - vh * k) / 2 - vy * k,
         )
         inner = s[root.end() : s.rstrip().rfind("</svg>")]
+        ## the root's namespace declarations (e.g. Inkscape's xmlns:inkscape, xmlns:sodipodi), still used by the content
+        xmlns = "".join(
+            f" {m}" for m in re.findall(r'\bxmlns:[\w.-]+="[^"]*"', root.group(0))
+        )
         ## clipped to its viewBox (as a standalone svg is): e.g. the page's background, beyond the cropped canvas
         clip = f'<clipPath id="asset{i}_viewbox"><rect x="{vx}" y="{vy}" width="{vw}" height="{vh}"/></clipPath>'
         groups.append(
-            f'<g id="asset{i}" transform="translate({tx:.4f} {ty:.4f}) scale({k:.6f})"><defs>{clip}</defs>'
+            f'<g id="asset{i}"{xmlns} transform="translate({tx:.4f} {ty:.4f}) scale({k:.6f})"><defs>{clip}</defs>'
             f'<g clip-path="url(#asset{i}_viewbox)">{inner}</g></g>'
         )
     i = src.rstrip().rfind("</svg>")
-    Path(path).write_text(src[:i] + "\n".join(groups) + "\n" + src[i:])
+    out = src[:i] + "\n".join(groups) + "\n" + src[i:]
+    Path(path).write_text(out)
+    import xml.etree.ElementTree as ET
+
+    try:
+        ET.fromstring(out)
+    except ET.ParseError as e:
+        raise ValueError(f"{path}: not well-formed xml after placing the assets ({e})")
     return path
 
 
