@@ -76,4 +76,3 @@ examples/*.tar.gz
 .claude/workflows
 .claude
 .claude/
-scripts
