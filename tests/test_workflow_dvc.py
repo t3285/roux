@@ -294,7 +294,7 @@ def runs(tmp_path_factory):
         dvc("repro", cwd=out["dvc"])
         for mode, argv in [
             ("engine_dvc", ["run", "--engine", "dvc"]),
-            ("engine_none", ["run"]),
+            ("engine_none", ["run", "--engine", "None"]),
         ]:
             out[mode] = copy_example(tmp_path_factory.mktemp(mode))
             os.chdir(out[mode])
@@ -416,11 +416,22 @@ def test_engine_dvc_review(tmp_path, monkeypatch):
         phases, "run", lambda cfg, sel, tag: calls.append(("none", len(sel)))
     )
     monkeypatch.setattr(
-        phases, "review", lambda path, tag: calls.append("review") or tmp_path
+        phases, "review", lambda path, tag: calls.append("review") or Path.cwd()
     )
     for engine in ("dvc", "None"):
-        phases.run_workflow(["--go", "--engine", engine])
+        phases.run_workflow(["run", "--engine", engine])
     assert calls == [("dvc", 4), "review", ("none", 4), "review"]
+    ## the default engine: dvc for dvc.yaml, roux's own for workflow.yaml
+    calls.clear()
+    phases.run_workflow(["run"])
+    assert calls == [("dvc", 4), "review"]
+    to_workflow_yaml(tmp_path / "old")
+    (tmp_path / "old/to_pub.cfg").write_text("figs: {}\n")
+    monkeypatch.chdir(tmp_path / "old")
+    calls.clear()
+    phases.run_workflow(["run"])
+    assert calls[0][0] == "none" and calls[-1] == "review"
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit, match="--variants run with --engine None only"):
         phases.run_workflow(["--go", "--engine", "dvc", "--variants", "x"])
 

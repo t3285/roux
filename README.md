@@ -76,6 +76,16 @@ Requires the `workflow` extra (see [Installation](#installation)).
 💾 Archive a directory to a `.tar.gz` (⚠️ removes the original files).  
 `roux to-arxv path/to/directory`  
 
+⏩ Run a notebook workflow (`dvc.yaml`, [DVC](https://dvc.org)'s format; example: `examples/inputs/synthesis`).  
+```
+roux run-workflow                      # check only
+roux run-workflow run [--only STAGE]   # run the phases (with dvc for dvc.yaml; --engine None: roux's own)
+roux run-workflow repro                # any dvc command: repro, status, dag, exp, queue, metrics, plots, params
+roux run-workflow exp run -S STAGE.PARAM=VALUE   # a run variant as a DVC experiment
+roux run-workflow to-dvc               # convert the older workflow.yaml into dvc.yaml and params.yaml
+roux run-workflow --help               # all commands (review files, figures, stats, checks)
+```
+
 # Installation  
 Using [uv](https://docs.astral.sh/uv/) (recommended):
 ```

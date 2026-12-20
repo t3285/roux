@@ -1,29 +1,43 @@
 """
-Run the notebook workflow laid out in `workflow.yaml`.
+Run the notebook workflow laid out in `dvc.yaml` (DVC's format; roux.workflow.dvc) or, the older format,
+`workflow.yaml` (one of them per repository).
+
+The workflow file and the engines:
+- `dvc.yaml`: each phase is a DVC stage (stage name = its folder, cmd `roux run-stage <stage> ${<stage>}`, deps,
+  outs in `{dir}/latest`-style fixed folders, `frozen`), its params in `params.yaml` keyed by stage, roux's settings in
+  `vars` (`roux:`) and the stages' `meta.roux`; run variants as matrix stages or DVC experiments. The default engine
+  is dvc (`dvc repro` of the selected stages: DVC skips the unchanged ones); `--engine None` runs it with roux's own.
+- `workflow.yaml`: roux's own format (phases, needs, skip, variants; deprecated keys warn), run with roux's own
+  engine (papermill). `roux run-workflow to-dvc` converts it into dvc.yaml and params.yaml (asks before removing it).
+- The equivalents of every engine=None concept in DVC: the docstring of roux.workflow.dvc.
 
 Usage (from the repository root):
 
-    roux run-workflow                         # check only: reads files, runs nothing
-    roux run-workflow --only nbs_01_pre
-    roux run-workflow --skip nbs_02_ana
-    roux run-workflow --from nbs_02_ana --to nbs_03_out
-    roux run-workflow --panels 2B,3C          # the phases that made these panels (the version's plots.yaml)
-    roux run-workflow --go [selection]        # check, then run the selected phases, then the review files
-    roux run-workflow --results [--test] [--run-label X]  # only the review files of the panels of that version
-    roux run-workflow --go --only nbs_02_ana --variants method_random   # + a step run variant
-    roux run-workflow --figs [1,S2] [--validate] [--force-layout]   # only the figures (all those of the layout config)
-    roux run-workflow --go --figs [selection]             # as --go, then the figures
-    roux run-workflow --backup [FOLDER] [--test] [--run-label X]   # only processed/<version> -> processed/<yyyymmdd>_<version>.tar.gz
-    roux run-workflow --index [--test] [--run-label X]    # only the indices of the version's folders -> .trees/<root>.txt
+    roux run-workflow                         # check only: reads files, runs nothing (as `check`)
+    roux run-workflow check --only phase_ill1 # a selection: --only, --skip, --from X --to Y, --panels 2B,3C
+    roux run-workflow run [selection]         # check, then run the selected phases, then the review files
+    roux run-workflow run --engine None       # with roux's own engine (dvc.yaml repos default to dvc)
+    roux run-workflow repro                   # = dvc repro (any DVC command: status, dag, exp, queue, metrics, plots, params)
+    roux run-workflow exp run -S phase_ill2.bins=4   # a DVC experiment (then `exp show`, `exp diff`, `exp apply`)
+    roux run-workflow review [--test] [--run-label X]  # only the review files of the panels of that version
+    roux run-workflow run --only nbs_02_ana --variants method_random   # + a step run variant (workflow.yaml)
+    roux run-workflow figs [1,S2] [--validate] [--force-layout]   # only the figures (all those of the layout config)
+    roux run-workflow run --figs [selection]  # as `run`, then the figures
+    roux run-workflow backup [FOLDER] [--test] [--run-label X]   # only processed/<version> -> processed/<yyyymmdd>_<version>.tar.gz
+    roux run-workflow index [--test] [--run-label X]    # only the indices of the version's folders -> .trees/<root>.txt
+    roux run-workflow to-dvc [--outs T] [--dry]         # workflow.yaml -> dvc.yaml and params.yaml
 
 The checks and the tools (each runs alone):
 
-    roux run-workflow --check-params [--out F]             # the parameter gaps between the callers and their steps
-    roux run-workflow --check-panels <version> [--missing] # the panels' plots and review copies of a version
-    roux run-workflow --test-phase P <label> [-p k=v] [--params-file F] [--run NB] [--bak] [--results] [--no-test]
-    roux run-workflow --save-stats <plot> ... [--replot] [--no-png-check] [--from-data F]   # a saved plot's stats
-    roux run-workflow --figs-editor [--layout F] [--html F]   # the figs layout editor (an html page)
-    roux run-workflow --assets [<pdf> <dir>] [--force]     # the assets (svgs) from the pages of the assets pdf
+    roux run-workflow check-params [--out F]             # the parameter gaps between the callers and their steps
+    roux run-workflow check-panels <version> [--missing] # the panels' plots and review copies of a version
+    roux run-workflow test-phase P <label> [-p k=v] [--params-file F] [--run NB] [--bak] [--results] [--no-test]
+    roux run-workflow save-stats <plot> ... [--replot] [--no-png-check] [--from-data F]   # a saved plot's stats
+    roux run-workflow figs-editor [--layout F] [--html F]   # the figs layout editor (an html page)
+    roux run-workflow assets [<pdf> <dir>] [--force]     # the assets (svgs) from the pages of the assets pdf
+
+The older options (`--go`, `--results`, `--figs`, `--to-dvc`, ...) still work, with a DeprecationWarning naming
+their command.
 
 The review files (`figs_path`, e.g. `to_pub.cfg`, a params file of roux's `to_review` whose `${tag}` is
 interpolated with the version): roux `to_review`, flat into `results/<version>/plots/` (as `processed/<version>/`).
@@ -1643,8 +1657,9 @@ def run_workflow(argv: list | None = None):
         "--engine",
         choices=["None", "dvc"],
         default=None,
-        help="with --go: how the phases run: None (roux's own, papermill; the default) or dvc (`dvc repro` of each "
-        "selected stage; needs dvc.yaml); default: `engine` of the workflow file's roux settings, else None",
+        help="with `run`: how the phases run: dvc (`dvc repro` of each selected stage; needs dvc.yaml) or None "
+        "(roux's own, papermill); default: `engine` of the workflow file's roux settings, else dvc for dvc.yaml and "
+        "None for workflow.yaml",
     )
     ap.add_argument(
         "--to-dvc",
@@ -1865,7 +1880,9 @@ def run_workflow(argv: list | None = None):
         return
     args.workflow = str(get_workflow_path(args.workflow))
     cfg = read_workflow(Path(args.workflow))
-    engine = args.engine or str(cfg.get("engine", "None"))
+    ## the default engine: dvc for dvc.yaml, roux's own (None) for workflow.yaml
+    is_dvc = Path(args.workflow).name == "dvc.yaml"
+    engine = args.engine or str(cfg.get("engine", "dvc" if is_dvc else "None"))
     if engine == "dvc" and Path(args.workflow).name != "dvc.yaml":
         sys.exit(
             "error: --engine dvc needs dvc.yaml (convert: roux run-workflow to-dvc)."
