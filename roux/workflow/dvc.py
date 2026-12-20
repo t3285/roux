@@ -60,6 +60,7 @@ The equivalents of roux's own engine (engine=None, `workflow.yaml`) in DVC (the 
 - `ROUX_SKIP_TASKS`/`ROUX_ONLY_TASKS` (steps inside a phase) -> roux-only (DVC sees stages, not steps).
 """
 
+import json
 import warnings
 from pathlib import Path
 
@@ -490,7 +491,7 @@ def to_dvc(
     text = (
         "## The workflow, in DVC's format: `dvc repro` runs it, and so does `roux run-workflow` (either engine).\n"
         "## Converted from workflow.yaml by `roux run-workflow to-dvc` (roux.workflow.dvc).\n"
-        + yaml.safe_dump(d, sort_keys=False)
+        + yaml.safe_dump(json.loads(json.dumps(d)), sort_keys=False)  ## no yaml anchors for shared lists
     )
     params_path = root / DVC_PARAMS_FILE
     if params_path.exists():
