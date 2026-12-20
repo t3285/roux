@@ -51,7 +51,9 @@ The equivalents of roux's own engine (engine=None, `workflow.yaml`) in DVC (the 
 - the steps' stats (`*.stats.yaml`) -> DVC `metrics` (top level: `dvc metrics show/diff`).
 - `logs_dir` (executed notebooks), `runs_log_path` (git state per run) -> roux-only, not declared to DVC (shared by the
   stages); DVC's own record of a run: `dvc.lock`.
-- `run-workflow` options: `--go` -> `dvc repro`; `--only X` -> `dvc repro --single-item X`; `--from X` -> `dvc repro
+- `run-workflow` commands mirror DVC's (`roux run-workflow repro|status|dag|exp|queue|metrics|plots|params ...` =
+  `dvc ...`; roux's own: `run`, `review`, `figs`, `stats`, ...; phases.DVC_COMMANDS, ROUX_COMMANDS). The older
+  options (deprecated) map to DVC: `--go` -> `dvc repro`; `--only X` -> `dvc repro --single-item X`; `--from X` -> `dvc repro
   --downstream X`; the check (no `--go`) -> roux's static check, plus `dvc status` and `dvc dag`; `--skip` -> `frozen`;
   `--test-phase` -> `dvc exp run -S` with the test params; `--backup` -> DVC's cache (`dvc gc` to prune).
   roux-only: `--panels`, `--results`, `--figs`, `--stats`, `--index`, `--check-params`, `--check-panels`.
@@ -460,7 +462,7 @@ def to_dvc(
 ) -> Path | str:
     """
     Convert `workflow.yaml` (engine=None) into `dvc.yaml` and `params.yaml` (the phases' params, keyed by stage;
-    merged into an existing one) next to it (`roux run-workflow --to-dvc`), then remove
+    merged into an existing one) next to it (`roux run-workflow to-dvc`), then remove
     `workflow.yaml` (one workflow file per repository; it stays in git's history). Also writes `.dvcignore` and, if
     `.dvc/` is missing, its static config (analytics off; `no_scm` outside a git repository), so that no `dvc init`
     is needed. Commented-out phases are dropped (listed).
@@ -487,7 +489,7 @@ def to_dvc(
     params = d.pop(DVC_PARAMS_FILE, {})
     text = (
         "## The workflow, in DVC's format: `dvc repro` runs it, and so does `roux run-workflow` (either engine).\n"
-        "## Converted from workflow.yaml by `roux run-workflow --to-dvc` (roux.workflow.dvc).\n"
+        "## Converted from workflow.yaml by `roux run-workflow to-dvc` (roux.workflow.dvc).\n"
         + yaml.safe_dump(d, sort_keys=False)
     )
     params_path = root / DVC_PARAMS_FILE

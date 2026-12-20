@@ -293,8 +293,8 @@ def runs(tmp_path_factory):
         out["dvc"] = copy_example(tmp_path_factory.mktemp("dvc"))
         dvc("repro", cwd=out["dvc"])
         for mode, argv in [
-            ("engine_dvc", ["--go", "--engine", "dvc"]),
-            ("engine_none", ["--go"]),
+            ("engine_dvc", ["run", "--engine", "dvc"]),
+            ("engine_none", ["run"]),
         ]:
             out[mode] = copy_example(tmp_path_factory.mktemp(mode))
             os.chdir(out[mode])
@@ -337,6 +337,69 @@ def test_dvc_reruns(runs, monkeypatch, capsys):
     dvc("plots", "show", "--out", "dvc_plots", cwd=root)
     assert (root / "dvc_plots/index.html").exists()
     assert "phase_ill2_variants@3" in dvc("dag", cwd=root)
+
+
+def test_to_options():
+    """roux's commands -> the older options; an older option alone warns, naming its command."""
+    import warnings
+
+    from roux.workflow.phases import to_options
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert to_options([]) == []
+        assert to_options(["check", "--only", "a"]) == ["--only", "a"]
+        assert to_options(["run", "--figs", "1"]) == ["--go", "--figs", "1"]
+        assert to_options(["review", "--test"]) == ["--results", "--test"]
+        assert to_options(["check-panels", "v1"]) == ["--check-panels", "v1"]
+        assert to_options(["to-dvc", "--dry"]) == ["--to-dvc", "--dry"]
+        assert to_options(["--only", "a"]) == ["--only", "a"]  ## not deprecated
+    for old, new in [("--go", "run"), ("--results", "review"), ("--to-dvc", "to-dvc")]:
+        with pytest.warns(DeprecationWarning, match=f"use `roux run-workflow {new}`"):
+            assert to_options(["--only", "a", old]) == ["--only", "a", old]
+
+
+def test_dvc_commands(runs, monkeypatch, capfd):
+    """`roux run-workflow <dvc command>` = `dvc <command>`; after `repro`, roux's review files (not with --dry,
+    --no-results); a DVC command needs dvc.yaml."""
+    from roux.workflow import phases
+
+    root = runs["dvc"]
+    monkeypatch.chdir(root)
+    monkeypatch.delenv("ROUX_TAG", raising=False)
+    for argv, out in [
+        (["status"], "Data and pipelines are up to date."),
+        (["dag"], "phase_ill2_variants@8"),
+        (["exp", "--help"], "usage: dvc experiments"),
+        (["metrics", "show"], "ill2_bins_3/hist.stats.yaml"),
+    ]:
+        with pytest.raises(SystemExit) as e:
+            phases.run_workflow(argv)
+        assert e.value.code == 0
+        assert out in capfd.readouterr().out
+    (root / "to_pub.cfg").write_text("figs: {}\n")
+    calls = []
+    monkeypatch.setattr(
+        phases, "review", lambda path, tag: calls.append(path.name) or root
+    )
+    for argv in (["repro", "--dry"], ["repro", "--no-results"], ["repro"]):
+        with pytest.raises(SystemExit) as e:
+            phases.run_workflow(argv)
+        assert e.value.code == 0
+    assert calls == ["to_pub.cfg"]  ## once: after the plain repro
+    (root / "to_pub.cfg").unlink()
+    with pytest.raises(SystemExit) as e:
+        phases.run_workflow(["status", "--no-such-option"])
+    assert e.value.code != 0  ## dvc's exit code
+
+
+def test_dvc_command_needs_dvc_yaml(tmp_path, monkeypatch):
+    from roux.workflow.phases import run_workflow
+
+    to_workflow_yaml(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit, match="is a DVC command: it needs dvc.yaml"):
+        run_workflow(["repro"])
 
 
 def test_engine_dvc_review(tmp_path, monkeypatch):

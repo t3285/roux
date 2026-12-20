@@ -1505,6 +1505,99 @@ def exit_figs_failed(failed: list) -> None:
         )
 
 
+## `roux run-workflow <command>`: DVC's commands, passed to the dvc CLI as they are (`roux run-workflow exp show` =
+## `dvc exp show`), with roux's own steps around `repro` and `exp run` (`run_dvc_command`)
+DVC_COMMANDS = ("repro", "status", "dag", "exp", "queue", "metrics", "plots", "params")
+## roux's own commands -> the option of the older CLI that they stand for (`roux run-workflow review` = `--results`);
+## the options after the command are the same as before (e.g. `roux run-workflow run --only phase_ill1 --figs 1`)
+ROUX_COMMANDS = {
+    "check": None,  ## the static check of the selected phases (the default without a command)
+    "run": "--go",
+    "review": "--results",
+    "figs": "--figs",
+    "stats": "--stats",
+    "backup": "--backup",
+    "index": "--index",
+    "check-params": "--check-params",
+    "check-panels": "--check-panels",
+    "test-phase": "--test-phase",
+    "save-stats": "--save-stats",
+    "figs-editor": "--figs-editor",
+    "assets": "--assets",
+    "to-dvc": "--to-dvc",
+}
+## the roux options used after `repro` / `exp run`, not passed to dvc
+DVC_ROUX_OPTIONS = ("--no-results",)
+COMMANDS_HELP = f"""
+commands (`roux run-workflow <command> [args]`; without one: the check, as `check`):
+  DVC's, passed to the dvc CLI as they are (`roux run-workflow exp show` = `dvc exp show`; needs dvc.yaml):
+    {", ".join(DVC_COMMANDS)}
+    `repro` and `exp run` (in the workspace) are followed by roux's review files of the panels (not with
+    --no-results), as `run`.
+  roux's own (the options below apply after them):
+    {", ".join(ROUX_COMMANDS)}
+    e.g. `run --only phase_ill1` (was --go), `review` (was --results), `figs 1,S2`, `check-panels v1`.
+  The older options naming these (--go, --results, ...) still work, with a DeprecationWarning.
+"""
+
+
+def to_options(argv: list) -> list:
+    """
+    The arguments of `roux run-workflow <roux command> ...` as the options of the older CLI (`review` -> `--results`).
+    Without a command, an older option first (`--go`, `--results`, ...) emits a DeprecationWarning naming its command.
+    """
+    if argv and argv[0] in ROUX_COMMANDS:
+        opt = ROUX_COMMANDS[argv[0]]
+        return ([opt] if opt else []) + list(argv[1:])
+    old = {v: k for k, v in ROUX_COMMANDS.items() if v}
+    for a in argv:
+        if a.split("=")[0] in old:
+            warnings.warn(
+                f"`roux run-workflow {a.split('=')[0]}` is deprecated: use `roux run-workflow {old[a.split('=')[0]]}`",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+            break  ## the command: the first such option (e.g. --go of `--go --figs`)
+    return list(argv)
+
+
+def run_dvc_command(argv: list) -> int:
+    """
+    `roux run-workflow <dvc command> [args]`: `dvc <command> [args]` from the repository root, DVC's analytics off.
+    After `repro` and `exp run` in the workspace (not `--queue`, `--temp`, `--run-all`, `--dry`): roux's review files of
+    the panels (if the workflow's `figs_path` exists; not with --no-results). Returns dvc's exit code.
+    """
+    import os
+    import subprocess
+
+    rest = [a for a in argv if a not in DVC_ROUX_OPTIONS]
+    path = get_workflow_path(None)
+    if path.name != "dvc.yaml":
+        sys.exit(
+            f"error: `roux run-workflow {argv[0]}` is a DVC command: it needs dvc.yaml "
+            "(convert: roux run-workflow to-dvc)."
+        )
+    runs = (rest[:1] == ["repro"] or rest[:2] == ["exp", "run"]) and not {
+        "--queue",
+        "--temp",
+        "--run-all",
+        "--dry",
+        "-h",
+        "--help",
+    } & set(rest)
+    env = {**os.environ, "DVC_NO_ANALYTICS": "1"}
+    r = subprocess.run(["dvc", *rest], cwd=ROOT, env=env)
+    if r.returncode != 0 or not runs or "--no-results" in argv:
+        return r.returncode
+    cfg = read_workflow(path)
+    figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
+    if figs_path.exists():
+        tag = get_version()
+        out = review(figs_path, tag=tag)
+        status(f"review ({tag}): {out.relative_to(ROOT)}/plots/", end="\n")
+    return 0
+
+
 def run_workflow(argv: list | None = None):
     """
     Run the notebook workflow laid out in `workflow.yaml` (from the repository root; `roux run-workflow --help`).
@@ -1518,9 +1611,14 @@ def run_workflow(argv: list | None = None):
     warnings.filterwarnings(
         "default", category=DeprecationWarning, module=r"roux\.workflow"
     )
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in DVC_COMMANDS:
+        sys.exit(run_dvc_command(argv))
+    argv = to_options(argv)
     ap = argparse.ArgumentParser(
         prog="roux run-workflow",
         description=__doc__,
+        epilog=COMMANDS_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument(
@@ -1770,11 +1868,12 @@ def run_workflow(argv: list | None = None):
     engine = args.engine or str(cfg.get("engine", "None"))
     if engine == "dvc" and Path(args.workflow).name != "dvc.yaml":
         sys.exit(
-            "error: --engine dvc needs dvc.yaml (convert: roux run-workflow --to-dvc)."
+            "error: --engine dvc needs dvc.yaml (convert: roux run-workflow to-dvc)."
         )
     if engine == "dvc" and args.variants:
         sys.exit(
-            "error: --variants run with --engine None only, for now (DVC experiments: ROUX-9)."
+            "error: --variants run with --engine None only; with DVC: a matrix stage, or experiments "
+            "(`roux run-workflow exp run -S <stage>.<param>=<value>`)."
         )
     ## without the figs_path file: the phases only (no panels); the figure parts skipped
     figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")

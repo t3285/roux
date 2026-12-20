@@ -47,10 +47,10 @@ check "repro made the stats" test -f outputs/ill2/hist.stats.yaml
 git add -A && git commit -qm "baseline run"
 check "a second repro does nothing" bash -c 'dvc status | grep -q "up to date"'
 
-step "an experiment: dvc exp run -S phase_ill2.bins=4"
+step "an experiment through roux: roux run-workflow exp run -S phase_ill2.bins=4 (= dvc exp run ...)"
 ## the executed notebooks (roux's logs, one per run of a phase): phase_ill1 must not run again
 n_ill1=$(ls outputs/logs/*_phase_ill1.ipynb | wc -l)
-dvc exp run -q -n bins4 -S phase_ill2.bins=4
+roux run-workflow exp run -q -n bins4 -S phase_ill2.bins=4
 check "the experiment's stats (bins: 4)" grep -q "bins: 4" outputs/ill2/hist.stats.yaml
 check "only phase_ill2 and its variants reran (phase_ill1 not)" \
     test "$(ls outputs/logs/*_phase_ill1.ipynb | wc -l)" -eq "$n_ill1"
@@ -80,8 +80,8 @@ dvc queue status
 check "the queued experiments finished (none queued or running)" test "$clean" -ge 2
 check "the queue finished without failures" bash -c '! dvc queue status | grep -q Failed'
 
-step "dvc exp show (params and metrics of the experiments)"
-dvc exp show --md
+step "roux run-workflow exp show (= dvc exp show: params and metrics of the experiments)"
+roux run-workflow exp show --md
 check "the 3 experiments are listed" bash -c \
     'out=$(dvc exp show --csv); for e in bins4 bins6 scale2; do grep -q "$e" <<< "$out" || exit 1; done'
 
@@ -90,11 +90,11 @@ dvc exp diff bins4 bins6
 dvc plots diff bins4 bins6 --out "$work/plots_diff" > /dev/null
 check "the plots diff page" test -f "$work/plots_diff/index.html"
 
-step "dvc exp apply bins6, then roux run-workflow --go --engine dvc: nothing to rerun"
+step "dvc exp apply bins6, then roux run-workflow run --engine dvc: nothing to rerun"
 dvc exp apply bins6
 check "params.yaml has the experiment's value" grep -q "bins: 6" params.yaml
-roux run-workflow --go --engine dvc --no-results
-check "dvc status after roux: up to date" bash -c 'dvc status | grep -q "up to date"'
+roux run-workflow run --engine dvc --no-results
+check "dvc status after roux: up to date" bash -c 'roux run-workflow status | grep -q "up to date"'
 
 step "summary"
 echo "failed checks: $fails (log: $log)"

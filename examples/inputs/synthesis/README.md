@@ -18,7 +18,8 @@ It runs in about 20 s with no network.
 dvc repro              # runs the changed stages only; a second run does nothing
 dvc metrics show       # the steps' stats
 dvc dag                # the phases
-roux run-workflow --go --engine dvc   # the same through roux (then its review files and stats)
+roux run-workflow repro                # the same through roux (= dvc repro, then roux's review files)
+roux run-workflow exp show             # any dvc command, after `roux run-workflow`
 ```
 
 Edit a phase's params in `params.yaml` (e.g. `phase_ill2.bins`) and `dvc repro` reruns only that phase.
