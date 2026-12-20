@@ -1,7 +1,8 @@
 ## The workflow, in DVC's format: `dvc repro` runs it, and so does `roux run-workflow` (either engine).
 ## A stage per phase: `roux run-stage` runs its `run.ipynb` (papermill, from the phase's folder) as roux's own engine
-## does, and the notebook runs the phase's steps with roux `run_tasks`. The phase's params: the stage's `vars`
-## (scalars; DVC passes them as `--<param> <value>`); a changed value reruns only that stage.
+## does, and the notebook runs the phase's steps with roux `run_tasks`. The stage's params: params.yaml (DVC's params
+## file), keyed by stage, passed by the cmd as `--<param> <value>`; a changed value reruns only that stage, and
+## `dvc exp run -S phase_ill2.bins=3` tries a value (an experiment).
 ## roux's own settings: `vars` `roux` (top level) and `meta.roux` (per stage). Terms: roux.workflow.dvc.
 vars:
   - roux:
@@ -12,9 +13,9 @@ vars:
 
 stages:
   phase_ill1:
-    vars:
-      - params: {scale: 1.0, threshold: 20}
-    cmd: roux run-stage phase_ill1 ${params}
+    cmd: roux run-stage phase_ill1 ${phase_ill1}
+    params:
+      - phase_ill1
     deps:
       - phase_ill1
       - data/ill1
@@ -22,9 +23,9 @@ stages:
       - outputs/ill1
 
   phase_ill2:
-    vars:
-      - params: {bins: 5}
-    cmd: roux run-stage phase_ill2 ${params}
+    cmd: roux run-stage phase_ill2 ${phase_ill2}
+    params:
+      - phase_ill2
     deps:
       - phase_ill2
       - data/ill2
@@ -32,14 +33,13 @@ stages:
       - outputs/ill2
 
   ## run variants kept side by side (DVC `matrix`): a stage per value, phase_ill2_variants@3 and @8, each writing
-  ## into outputs/ill2_bins_<value> (`--variant`: the notebook's `run_variant_label`, e.g. _bins_3). For trying
-  ## params without keeping them: DVC experiments (`dvc exp run -S`).
+  ## into outputs/ill2_bins_<value> (`--variant`: the notebook's `run_variant_label`, e.g. _bins_3)
   phase_ill2_variants:
     matrix:
       bins: [3, 8]
-    vars:
-      - params: {bins: 5}           # the phase's params (all in the cmd: DVC reruns the variants on a change)
-    cmd: roux run-stage phase_ill2 ${params} --variant ${item}
+    cmd: roux run-stage phase_ill2 ${phase_ill2} --variant ${item}
+    params:
+      - phase_ill2
     deps:
       - phase_ill2
       - data/ill2
@@ -48,19 +48,23 @@ stages:
     meta:
       roux: {dir: phase_ill2}
 
-## `dvc metrics show`: the steps' stats in the stages' outs
+## `dvc metrics show` (and `dvc exp show`): the steps' stats in the stages' outs
 metrics:
   - outputs/ill1/scatter.stats.yaml
   - outputs/ill1/summary.stats.yaml
-  - outputs/ill2/hist.stats.yaml
   - outputs/ill2/cumsum.stats.yaml
+  - outputs/ill2/hist.stats.yaml
+  - outputs/ill2_bins_3/cumsum.stats.yaml
   - outputs/ill2_bins_3/hist.stats.yaml
+  - outputs/ill2_bins_8/cumsum.stats.yaml
   - outputs/ill2_bins_8/hist.stats.yaml
 
 ## `dvc plots show` (an html page) and `dvc plots diff` (across revisions and experiments): the steps' charts
 plots:
   - outputs/ill1/scatter.png
-  - outputs/ill2/hist.png
   - outputs/ill2/cumsum.png
+  - outputs/ill2/hist.png
+  - outputs/ill2_bins_3/cumsum.png
   - outputs/ill2_bins_3/hist.png
+  - outputs/ill2_bins_8/cumsum.png
   - outputs/ill2_bins_8/hist.png

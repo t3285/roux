@@ -8,8 +8,9 @@ content:
 - the global settings (`kernel`, `logs_dir`, `plots_path`, ...; the keys of `workflow.yaml` besides `phases`): the
   `roux` entry of the top-level `vars`;
 - a phase is a stage, named after its folder; the keys without a DVC equivalent (`run`, `figs`, `parallel`, `kernel`,
-  `variants`) in the stage's `meta.roux`; its params (scalars) in the `params` entry of the stage's `vars` (DVC puts
-  them into the stage's `cmd`).
+  `variants`) in the stage's `meta.roux`; its params (scalars) in DVC's params file, `params.yaml`, keyed by stage,
+  declared in the stage's `params` and passed by its cmd (`roux run-stage <stage> ${<stage>}`: DVC turns them into
+  `--<param> <value>`). `dvc exp run -S <stage>.<param>=<value>` tries a value (an experiment).
 
 Example (`examples/inputs/synthesis/dvc.yaml`):
 
@@ -17,9 +18,8 @@ Example (`examples/inputs/synthesis/dvc.yaml`):
       - roux: {kernel: python3, logs_dir: outputs/logs}
     stages:
       phase_ill1:
-        vars:
-          - params: {scale: 1.0}
-        cmd: ...
+        cmd: roux run-stage phase_ill1 ${phase_ill1}
+        params: [phase_ill1]          # params.yaml: `phase_ill1: {scale: 1.0}`
         deps: [phase_ill1, data/ill1]
         outs: [outputs/ill1]
         meta:
@@ -32,15 +32,16 @@ The equivalents of roux's own engine (engine=None, `workflow.yaml`) in DVC (the 
 - `needs: [phase]` -> `deps` on the needed stage's `outs`: DVC orders the stages by them and reruns the downstream ones;
   roux derives the order and its check from the same `deps`. `needs` still works: DeprecationWarning.
 - `skip: true` -> `frozen: true` (DVC neither runs nor checks a frozen stage). `skip` still works: DeprecationWarning.
-- `params` (a phase's) -> the stage's `vars` `params` (scalars), passed in its `cmd`; a changed value reruns only that
-  stage. DVC's `params:` (dependencies on keys of a params file) are not used for them.
+- `params` (a phase's) -> `params.yaml` keyed by stage (scalars), the stage's `params` dependency and its cmd's
+  `${<stage>}`; a changed value reruns only that stage (`dvc params diff`). Params in a stage's `vars` (unpacked by its
+  cmd) are read too, but `dvc exp run -S` cannot set them.
 - `run` (another notebook than `run.ipynb`), `figs`, `parallel`, `kernel` -> `meta.roux` (roux-only; DVC ignores
   `meta`). `parallel` sizes a phase's tasks to the machine: with plain `dvc repro` the notebook's defaults apply.
 - `variants`, `--variants` (step run variants) -> DVC `matrix` stages, for variants kept side by side: a stage per
-  combination (`<stage>@<values>`), cmd `roux run-stage <phase> ${params} --variant ${item}` (`run_variant_label`,
+  combination (`<stage>@<values>`), cmd `roux run-stage <phase> ${<phase>} --variant ${item}` (`run_variant_label`,
   e.g. `_bins_3`: the suffix of its outputs' folders), run by `dvc repro` and both engines, compared with
   `dvc metrics show` and `dvc plots show`; the converter turns `variants` into one when they form a matrix. For trials:
-  DVC experiments (`dvc exp run -S`; ROUX-9, pending: they need the params in a params file). roux's own variants:
+  DVC experiments (`dvc exp run -S <stage>.<param>=<value>`, `--queue` and `dvc queue start`, `dvc exp show`). roux's own variants:
   engine=None only, DeprecationWarning.
 - versions: `processed/${tag}/...` folders -> fixed `{dir}/latest` folders (`outputs/latest`, ...); a version is a git
   tag and the committed `dvc.lock`, restored with `dvc checkout`, compared with `dvc metrics diff`. The review copies
@@ -188,6 +189,19 @@ def expand_stages(stages: dict) -> dict:
     return out
 
 
+def get_cmd_params(cmd: str, context: dict) -> dict:
+    """A stage's params: the dicts that its `cmd` unpacks whole (`${key}`, DVC's dict unpacking into `--<param>
+    <value>`), merged in order, from DVC's context (`params.yaml`, `vars`, the stage's own `vars`). The convention:
+    `params.yaml` keyed by stage, `cmd: roux run-stage <stage> ${<stage>}`."""
+    import re
+
+    out = {}
+    for key in re.findall(r"\$\{\s*([\w-]+)\s*\}", cmd):
+        if isinstance(context.get(key), dict) and key != "roux":
+            out.update(context[key])
+    return out
+
+
 def read_dvc(path: Path) -> dict:
     """
     The workflow of a `dvc.yaml`, in the form of `read_workflow` (the global settings, `phases`).
@@ -216,7 +230,7 @@ def read_dvc(path: Path) -> dict:
     stages = expand_stages(d.get("stages") or {})
     outs = {name: get_paths(s.get("outs")) for name, s in stages.items()}
     own_params = {
-        name: (read_vars(s.get("vars"), base).get("params")) or {}
+        name: get_cmd_params(s["cmd"], {**context, **read_vars(s.get("vars"), base)})
         for name, s in stages.items()
     }
     phases = []
@@ -330,10 +344,12 @@ def to_dvc_dict(
         root (Path): the repository root, to list the stats files (`*.stats.yaml`) in the outs as `metrics`.
 
     Returns:
-        dict: `vars` (`roux`: the global settings), `stages` and `metrics` (the stages' outs, for `dvc metrics show`).
+        dict: `vars` (`roux`: the global settings), `stages`, `metrics` (the stats in the stages' outs, for `dvc
+        metrics show`), `plots` (their charts), and `params.yaml` (the stages' params keyed by stage: the content of
+        DVC's params file, not of dvc.yaml).
     """
     phases = [p for p in cfg["phases"] if not p.get("commented")]
-    stages, names = {}, {}
+    stages, names, params_file = {}, {}, {}
     for p in phases:
         name = get_stage_name(p)
         names[p["id"]] = name
@@ -345,8 +361,10 @@ def to_dvc_dict(
         )
         stage = {}
         if params:
-            stage["vars"] = [{"params": to_latest(params)}]
-        stage["cmd"] = f"roux run-stage {name}" + (" ${params}" if params else "")
+            params_file[name] = to_latest(params)
+        stage["cmd"] = f"roux run-stage {name}" + (f" ${{{name}}}" if params else "")
+        if params:
+            stage["params"] = [name]
         stage["deps"] = list(
             dict.fromkeys(fill(deps or ["{dir}"], p) + to_latest(p.get("deps") or []))
         )
@@ -374,10 +392,10 @@ def to_dvc_dict(
             ## the phase's params copied: the variants' cmd carries all of them (DVC reruns them on a change)
             stages[f"{name}_variants"] = {
                 "matrix": matrix,
-                **({"vars": stage["vars"]} if params else {}),
                 "cmd": f"roux run-stage {name}"
-                + (" ${params}" if params else "")
+                + (f" ${{{name}}}" if params else "")
                 + " --variant ${item}",
+                **({"params": [name]} if params else {}),
                 "deps": stage["deps"],
                 **({"outs": [o + label for o in stage_outs]} if stage_outs else {}),
                 "meta": {
@@ -402,6 +420,10 @@ def to_dvc_dict(
             s["deps"] = list(dict.fromkeys(s["deps"] + needed["outs"]))
     globals_ = {k: to_latest(v) for k, v in cfg.items() if k != "phases"}
     d = {"vars": [{"roux": globals_}], "stages": stages}
+    if params_file:
+        d[DVC_PARAMS_FILE] = (
+            params_file  ## not dvc.yaml's: written to params.yaml by `to_dvc`
+        )
     ## the stats files in the outs (those that exist; else the outs folders: DVC then reads every yaml/json in them)
     metrics = []
     all_outs = [o for s in expand_stages(stages).values() for o in s.get("outs") or []]
@@ -433,7 +455,8 @@ def to_dvc(
     workflow_path: Path, deps: list = None, outs: list = None, dry: bool = False
 ) -> Path | str:
     """
-    Convert `workflow.yaml` (engine=None) into `dvc.yaml` next to it (`roux run-workflow --to-dvc`), then remove
+    Convert `workflow.yaml` (engine=None) into `dvc.yaml` and `params.yaml` (the phases' params, keyed by stage;
+    merged into an existing one) next to it (`roux run-workflow --to-dvc`), then remove
     `workflow.yaml` (one workflow file per repository; it stays in git's history). Also writes `.dvcignore` and, if
     `.dvc/` is missing, its static config (analytics off; `no_scm` outside a git repository), so that no `dvc init`
     is needed. Commented-out phases are dropped (listed).
@@ -441,7 +464,7 @@ def to_dvc(
     Parameters:
         workflow_path (Path): the `workflow.yaml`.
         deps, outs (list): path templates of the stages (`to_dvc_dict`).
-        dry (bool): only return the content of `dvc.yaml`; nothing written.
+        dry (bool): only return the content of `dvc.yaml` (and of `params.yaml`); nothing written.
 
     Returns:
         the path of `dvc.yaml` (the content with `dry`).
@@ -454,18 +477,32 @@ def to_dvc(
     root = workflow_path.parent
     cfg = read_workflow(workflow_path)
     dropped = [p["id"] for p in cfg["phases"] if p.get("commented")]
+    d = to_dvc_dict(cfg, deps=deps, outs=outs, root=root)
+    params = d.pop(DVC_PARAMS_FILE, {})
     text = (
         "## The workflow, in DVC's format: `dvc repro` runs it, and so does `roux run-workflow` (either engine).\n"
         "## Converted from workflow.yaml by `roux run-workflow --to-dvc` (roux.workflow.dvc).\n"
-        + yaml.safe_dump(
-            to_dvc_dict(cfg, deps=deps, outs=outs, root=root), sort_keys=False
-        )
+        + yaml.safe_dump(d, sort_keys=False)
+    )
+    params_path = root / DVC_PARAMS_FILE
+    if params_path.exists():
+        existing = read_yaml(params_path)
+        clash = sorted(set(existing) & set(params))
+        assert not clash, f"{params_path}: keys of the stages there already: {clash}"
+        params = {**existing, **params}
+    params_text = (
+        "## The params of the stages (DVC's params file), keyed by stage: try values with `dvc exp run -S "
+        "<stage>.<param>=<value>`.\n" + yaml.safe_dump(params, sort_keys=False)
+        if params
+        else None
     )
     if dry:
-        return text
+        return text + (f"\n## {DVC_PARAMS_FILE}\n{params_text}" if params_text else "")
     out = root / DVC_FILE
     assert not out.exists(), f"{out} exists already"
     out.write_text(text)
+    if params_text:
+        params_path.write_text(params_text)
     if not (root / ".dvcignore").exists():
         (root / ".dvcignore").write_text(DVCIGNORE)
     if not (root / ".dvc").exists():

@@ -10,6 +10,8 @@ htmlcov
 *.sh
 ## the steps of the example workflow
 !examples/inputs/synthesis/**/*.sh
+## the maintenance scripts (release, tests run outside the session)
+!scripts/*.sh
 # *.ipynb
 *.pyc
 *.ipynb_checkpoints

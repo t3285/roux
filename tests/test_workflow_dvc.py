@@ -174,6 +174,7 @@ def to_workflow_yaml(path: Path) -> Path:
     """A copy of the example in the format of roux's own engine (workflow.yaml)."""
     copy_example(path)
     (path / "dvc.yaml").unlink()
+    (path / "params.yaml").unlink()
     shutil.rmtree(path / ".dvc")
     (path / ".dvcignore").unlink()
     (path / "workflow.yaml").write_text(WORKFLOW_YAML)
@@ -200,6 +201,7 @@ def test_to_dvc_example(tmp_path, capsys):
     ).read_text()
     d, ref = read_yaml(out), read_yaml(EXAMPLE / "dvc.yaml")
     assert d["vars"] == ref["vars"] and d["stages"] == ref["stages"]
+    assert read_yaml(tmp_path / "params.yaml") == read_yaml(EXAMPLE / "params.yaml")
     ## no outputs yet: the outs folders as metrics
     assert d["metrics"] == [
         "outputs/ill1",
@@ -320,8 +322,8 @@ def test_dvc_reruns(runs, monkeypatch, capsys):
     monkeypatch.delenv("ROUX_TAG", raising=False)
     run_workflow(["--go", "--engine", "dvc"])
     assert dvc("status", cwd=root).strip() == "Data and pipelines are up to date."
-    (root / "dvc.yaml").write_text(
-        (root / "dvc.yaml").read_text().replace("{scale: 1.0,", "{scale: 2.0,")
+    (root / "params.yaml").write_text(
+        (root / "params.yaml").read_text().replace("scale: 1.0", "scale: 2.0")
     )
     status = dvc("status", cwd=root)
     assert "phase_ill1:" in status and "phase_ill2" not in status

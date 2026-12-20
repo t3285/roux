@@ -1,0 +1,6 @@
+## The params of the stages (DVC's params file), keyed by stage: try values with `dvc exp run -S <stage>.<param>=<value>`.
+phase_ill1:
+  scale: 1.0
+  threshold: 20
+phase_ill2:
+  bins: 5
