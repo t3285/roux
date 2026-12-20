@@ -83,6 +83,29 @@ def set_quiet(verbose: bool = False):
             os.environ["TQDM_DISABLE"] = tqdm
 
 
+def get_review_sources(cfg_path: str, tag: str) -> dict:
+    """The review copies of the raw plots of `cfg_path` (e.g. `to_pub.cfg`) of the version `tag`, as their sources:
+    {plot path without suffix: `<review path>/plots/fig<id>` (relative to the root; a saved plot's folder, or the
+    stem of its png)}, the ids as roux `to_review` numbers them (the assets dropped; `read_figs`)."""
+    from roux.workflow.phases import ROOT
+    from roux.workflow.pub import read_figs, read_review_cfg
+
+    kws, review_path = read_review_cfg(cfg_path, tag)
+    df = read_figs(kws["figs"], check=False)
+    plots = Path(review_path).relative_to(ROOT) / "plots"
+    return {
+        p: (plots / f"fig{i}").as_posix() for p, i in zip(df["input path"], df["fig"])
+    }
+
+
+def get_plot_source(plot: str, sources: dict | None = None) -> str:
+    """The path a plot of `to_pub.cfg` is drawn from: its review copy in `sources` (`get_review_sources`), else the
+    plot itself (also an asset)."""
+    if not sources:
+        return plot
+    return sources.get(Path(plot).with_suffix("").as_posix(), plot)
+
+
 def get_plot_kind(plot: str, root: str = ".") -> tuple:
     """The kind of a plot of `to_pub.cfg` ('saved': a roux saved plot, redrawn; 'image'; 'asset': an svg drawing,
     `roux.workflow.figs_assets`) and its path."""
@@ -228,8 +251,10 @@ def plot_panel(
     pins: dict | None = None,
     tag: str | None = None,
     plots_cwd: str | None = None,
+    sources: dict | None = None,
 ) -> tuple:
-    """Draw a panel's plots into their areas: `read_plot` gets `ax` (one plot area) and `fig` (the subfigure: a plot
+    """`sources`: the plots drawn from these paths instead (`get_review_sources`; the edits keyed as without).
+    Draw a panel's plots into their areas:`read_plot` gets `ax` (one plot area) and `fig` (the subfigure: a plot
     of several axes builds them on it, e.g. `fig.subplot_mosaic`; the unused `ax` is then removed); then their
     figure-level edits (`edits`; their raw plots checked against `pins`, new ones added). Returns the errors (a plot
     not drawn into its area, an edit failed) and the warnings (an edited raw plot changed since its pin)."""
@@ -241,7 +266,7 @@ def plot_panel(
         key = get_plot_key(plot, tag)
         edit = edits.get(key) or {}
         try:
-            kind, p = get_plot_kind(plot, root)
+            kind, p = get_plot_kind(get_plot_source(plot, sources), root)
             if kind == "asset":
                 if edit:
                     raise ValueError(
@@ -330,6 +355,7 @@ def to_figure(
     verbose: bool = False,
     plots_cwd: str | None = None,
     failed: list | None = None,
+    sources: dict | None = None,
 ):
     """Compose a figure (its layout from the figs layout config, its panels' plots from the `figs` of `to_pub.cfg`,
     their figure-level edits from `edits_path`) and save it as `fig<id>.png` and `.svg` (the svg: git-tracked, for the docs; no pdf) in `output_dir`; the
@@ -407,6 +433,7 @@ def to_figure(
                 pins=pins,
                 tag=tag,
                 plots_cwd=plots_cwd,
+                sources=sources,
             )
             errors += e
             not_drawn += e
@@ -430,6 +457,7 @@ def to_figure(
                         pins=pins,
                         tag=tag,
                         plots_cwd=plots_cwd,
+                        sources=sources,
                     )
                     errors += e
                     not_drawn += e
@@ -913,8 +941,12 @@ def compose_figs(
     force_layout: bool = False,
     verbose: bool = False,
     failed: list | None = None,
+    from_review: bool = False,
 ) -> list:
-    """The figures (`figs`, ids; empty: all those of the figs layout config) composed from their panels' plots
+    """`from_review`: the raw plots drawn from their review copies (`results/<version>/plots/fig<id>`, roux
+    `to_review`; `get_review_sources`) instead of their sources (e.g. a layout change where the sources are not at
+    hand); the assets and the edits (keyed by the plots' paths of `figs_path`) as without it.
+    The figures (`figs`, ids; empty: all those of the figs layout config) composed from their panels' plots
     (`to_figure`): the layouts from `figs_layout_path`, the panels' plots from the `figs` of `figs_path` (of
     the version `tag`), into `figs_output_path` (`fig<n>.{png,svg}`; the latest only). Each plot fitted to its box
     (the "adjusted" layout; `force_layout`: the "desired" one as is, the plots' own margins). First: the review copies
@@ -992,6 +1024,11 @@ def compose_figs(
         if validate:
             sys.exit(f"error: {msg}")
         print(f"warning: {msg}")
+    sources = (
+        get_review_sources(ROOT / cfg.get("figs_path", "to_pub.cfg"), tag)
+        if from_review
+        else None
+    )
     out = ROOT / cfg.get(
         "figs_output_path", "to_docs/figs"
     )  ## the latest only (no versioned folders)
@@ -1008,7 +1045,7 @@ def compose_figs(
         else:
             stem = out / f"fig{f}"
         ps = to_single_figure(
-            plot,
+            get_plot_source(plot, sources),
             [f"{stem}.png", f"{stem}.svg"],
             root=str(ROOT),
             verbose=verbose,
@@ -1031,6 +1068,7 @@ def compose_figs(
             verbose=verbose,
             plots_cwd=cfg.get("plots_cwd"),
             failed=failed,
+            sources=sources,
         )
         plt.close(fig)
         paths += [Path(p).relative_to(ROOT) for p in ps]

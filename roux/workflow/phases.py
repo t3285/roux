@@ -11,7 +11,7 @@ Usage (from the repository root):
     roux run-workflow --go [selection]        # check, then run the selected phases, then the review files
     roux run-workflow --results [--test] [--run-label X]  # only the review files of the panels of that version
     roux run-workflow --go --only nbs_02_ana --variants method_random   # + a step run variant
-    roux run-workflow --figs [1,S2] [--validate] [--force-layout]   # only the figures (all those of the layout config)
+    roux run-workflow --figs [1,S2] [--validate] [--force-layout] [--from-review]   # only the figures (all those of the layout config; --from-review: the plots from results/<version>/plots)
     roux run-workflow --go --figs [selection]             # as --go, then the figures
     roux run-workflow --backup [FOLDER] [--test] [--run-label X]   # only processed/<version> -> processed/<yyyymmdd>_<version>.tar.gz
     roux run-workflow --index [--test] [--run-label X]    # only the indices of the version's folders -> .trees/<root>.txt
@@ -1448,6 +1448,12 @@ def run_workflow(argv: list | None = None):
         "fitted to its box, the outer limit of everything it draws (adjusted)",
     )
     ap.add_argument(
+        "--from-review",
+        action="store_true",
+        help="with --figs: the raw plots drawn from their review copies (results/<version>/plots/fig<id>, made by "
+        "--results) instead of their sources, e.g. after a layout change where the sources are not at hand",
+    )
+    ap.add_argument(
         "--verbose",
         action="store_true",
         help="with --figs: also the plots' own output (prints, info logs) and the adjusted layout; default: only the "
@@ -1691,8 +1697,12 @@ def run_workflow(argv: list | None = None):
             sys.exit(f"error: {e}. Run `roux run-workflow --results` first.")
 
     figs = [] if args.figs in (None, "all") else [f for f in args.figs.split(",") if f]
-    if (args.validate or args.force_layout or args.verbose) and not args.figs:
-        sys.exit("error: --validate/--force-layout/--verbose are for --figs.")
+    if (
+        args.validate or args.force_layout or args.verbose or args.from_review
+    ) and not args.figs:
+        sys.exit(
+            "error: --validate/--force-layout/--verbose/--from-review are for --figs."
+        )
     if (args.figs or args.stats) and (args.test or args.run_label):
         ## figs_output_path and stats_path keep the latest only: not those of a test version
         sys.exit(
@@ -1778,6 +1788,7 @@ def run_workflow(argv: list | None = None):
                 force_layout=args.force_layout,
                 verbose=args.verbose,
                 failed=failed,
+                from_review=args.from_review,
             ):
                 print(f"figure ({tag}): {p}")
             exit_figs_failed(failed)
@@ -1833,6 +1844,7 @@ def run_workflow(argv: list | None = None):
                 force_layout=args.force_layout,
                 verbose=args.verbose,
                 failed=failed,
+                from_review=args.from_review,
             ):
                 status(f"figure ({tag}): {p}", end="\n")
         if args.backup is not None:
