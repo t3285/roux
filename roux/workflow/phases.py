@@ -168,8 +168,32 @@ COMMENTED = re.compile(
 )
 
 
+def get_workflow_path(path: str | None = None) -> Path:
+    """The workflow file: `path` if given; else `dvc.yaml` if it is a roux workflow (`roux.workflow.dvc`); else
+    `workflow.yaml` (the format of roux's own engine). Both a roux `dvc.yaml` and a `workflow.yaml`: an error (one
+    workflow file per repository)."""
+    from roux.workflow.dvc import DVC_FILE, is_roux_dvc, read_yaml
+
+    if path:
+        return Path(path)
+    dvc, wf = ROOT / DVC_FILE, ROOT / "workflow.yaml"
+    if dvc.exists() and is_roux_dvc(read_yaml(dvc)):
+        if wf.exists():
+            sys.exit(
+                f"error: both {DVC_FILE} (a roux workflow) and workflow.yaml: keep one workflow file "
+                f"(`roux run-workflow --to-dvc` converts workflow.yaml into {DVC_FILE})."
+            )
+        return dvc
+    return wf
+
+
 def read_workflow(path: Path) -> dict:
-    """Read the phases, including the commented-out ones (`commented: True`), which are never run."""
+    """Read the phases, including the commented-out ones (`commented: True`), which are never run. A `dvc.yaml`:
+    the phases from its stages (`roux.workflow.dvc.read_dvc`)."""
+    from roux.workflow.dvc import DVC_FILE, read_dvc
+
+    if Path(path).name == DVC_FILE:
+        return read_dvc(path)
     lines = path.read_text().split("\n")
     cfg = yaml.safe_load("\n".join(lines)) or {}
     active = len(cfg.get("phases") or [])
@@ -1400,7 +1424,11 @@ def run_workflow(argv: list | None = None):
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("--workflow", default=str(ROOT / "workflow.yaml"))
+    ap.add_argument(
+        "--workflow",
+        default=None,
+        help="the workflow file (default: dvc.yaml if it is a roux workflow, else workflow.yaml)",
+    )
     ap.add_argument(
         "--only", action="append", help="phases to run (comma-separated, repeatable)"
     )
@@ -1600,6 +1628,7 @@ def run_workflow(argv: list | None = None):
     )
     args = ap.parse_args(argv)
 
+    args.workflow = str(get_workflow_path(args.workflow))
     cfg = read_workflow(Path(args.workflow))
     ## without the figs_path file: the phases only (no panels); the figure parts skipped
     figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")

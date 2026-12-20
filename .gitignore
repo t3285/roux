@@ -78,4 +78,6 @@ examples/*.tar.gz
 .claude/workflows
 .claude
 .claude/
+## the sandbox's placeholder folders (e.g. examples/inputs/synthesis/.claude/.cc-writes)
+.cc-writes/
 .backlog
