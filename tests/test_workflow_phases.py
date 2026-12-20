@@ -47,7 +47,7 @@ def test_run_workflow_check(tmp_path, monkeypatch, capsys):
     assert "- nbs_02  [commented out: not ready]" in out
     assert "  nbs_01/010_step.ipynb" in out
     assert "../../ext/x.ipynb  [external, not checked]" in out
-    assert "nbs_01: needs 'nbs_00', which comes later in workflow.yaml" in out
+    assert "nbs_01: depends on 'nbs_00' (deps), which comes later in the workflow file" in out
     ## fixed: the check passes; a missing step: an error
     (tmp_path / "workflow.yaml").write_text(
         "phases:\n- dir: nbs_00\n- dir: nbs_01\n  needs: [nbs_00]\n"

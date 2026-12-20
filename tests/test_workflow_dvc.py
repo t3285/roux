@@ -88,3 +88,60 @@ def test_check_example(tmp_path, monkeypatch, capsys):
         and "phase_ill2/step_hist.ipynb" in out
     )
     assert "Check passed. Add --go" in out
+
+
+def test_dvc_terms(tmp_path):
+    """DVC's terms: the order and the needed stages from `deps` on other stages' `outs`, `frozen` for skip; roux's
+    `needs`/`skip` still work, with a DeprecationWarning (also in workflow.yaml)."""
+    from roux.workflow.dvc import read_dvc
+    from roux.workflow.phases import read_workflow
+
+    (tmp_path / "dvc.yaml").write_text(
+        "stages:\n"
+        "  b:\n    cmd: x\n    deps: [b, out/a/table.csv]\n    outs: [out/b]\n"
+        "  a:\n    cmd: x\n    deps: [a]\n    outs: [{out/a: {cache: true}}]\n"
+        "  c:\n    cmd: x\n    frozen: true\n    meta:\n      roux: {figs: [1A]}\n"
+    )
+    phases = read_dvc(tmp_path / "dvc.yaml")["phases"]
+    ## a first: b uses its outs
+    assert [p["id"] for p in phases] == ["a", "b", "c"]
+    assert phases[1]["needs"] == ["a"] and phases[0]["needs"] == []
+    assert phases[2]["skip"] and not phases[0].get("skip")
+    ## roux's keys in meta.roux: deprecated
+    (tmp_path / "dvc.yaml").write_text(
+        "stages:\n  a:\n    cmd: x\n  b:\n    cmd: x\n    meta:\n      roux: {needs: [a], skip: true}\n"
+    )
+    with pytest.warns(DeprecationWarning, match="'needs' of phase 'b' is deprecated"):
+        phases = read_dvc(tmp_path / "dvc.yaml")["phases"]
+    assert phases[1]["needs"] == ["a"] and phases[1]["skip"]
+    ## and in workflow.yaml
+    (tmp_path / "workflow.yaml").write_text(
+        "phases:\n- dir: a\n- dir: b\n  needs: [a]\n"
+    )
+    with pytest.warns(DeprecationWarning, match="use DVC's `deps`"):
+        read_workflow(tmp_path / "workflow.yaml")
+    ## a cycle: an error
+    (tmp_path / "dvc.yaml").write_text(
+        "stages:\n  a:\n    cmd: x\n    deps: [out/b]\n    outs: [out/a]\n"
+        "  b:\n    cmd: x\n    deps: [out/a]\n    outs: [out/b]\n"
+    )
+    with pytest.raises(AssertionError, match="cycle"):
+        read_dvc(tmp_path / "dvc.yaml")
+
+
+def test_select_stage_names(tmp_path):
+    """--only/--from/--to take a stage's name, also when its phase's id differs (another notebook)."""
+    from argparse import Namespace
+
+    from roux.workflow.dvc import read_dvc
+    from roux.workflow.phases import select
+
+    (tmp_path / "dvc.yaml").write_text(
+        "stages:\n  s1:\n    cmd: x\n"
+        "  s2:\n    cmd: x\n    meta:\n      roux: {dir: nbs, run: other.ipynb}\n"
+    )
+    phases = read_dvc(tmp_path / "dvc.yaml")["phases"]
+    args = Namespace(only=["s2"], skip=None, start=None, stop=None, panels=None)
+    assert [p["id"] for p in select(phases, args)] == ["nbs/other"]
+    args = Namespace(only=None, skip=None, start="s2", stop=None, panels=None)
+    assert [p["id"] for p in select(phases, args)] == ["nbs/other"]

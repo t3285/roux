@@ -1,0 +1,5 @@
+## not inputs of the stages: caches and logs that the runs leave in the phase folders (no false "changed")
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*_logs/

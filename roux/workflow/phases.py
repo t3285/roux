@@ -208,8 +208,11 @@ def read_workflow(path: Path) -> dict:
     assert sum(not p["commented"] for p in phases) == active, (
         "mixed commented and active lines in a phase"
     )
+    from roux.workflow.dvc import warn_deprecated
+
     for p in phases:
         assert "dir" in p, f"phase without `dir`: {p}"
+        warn_deprecated(p, path.name)
         p.setdefault("run", "run.ipynb")
         p["id"] = get_phase_id(p)
     ids = [p["id"] for p in phases]
@@ -400,6 +403,14 @@ def select(phases: list, args, phases_by_panel: dict = None) -> list:
     """The selected phases. `--panels`: those that made the panels' plots (`phases_by_panel`, from plots.yaml)."""
     commented = [p["id"] for p in phases if p["commented"]]
     phases = [p for p in phases if not p["commented"]]
+    ## a stage's name (dvc.yaml) for its phase's id
+    to_id = {p["stage"]: p["id"] for p in phases if "stage" in p}
+    for k in ("only", "skip"):
+        if getattr(args, k):
+            setattr(args, k, [to_id.get(i, i) for i in split(getattr(args, k))])
+    for k in ("start", "stop"):
+        if getattr(args, k):
+            setattr(args, k, to_id.get(getattr(args, k), getattr(args, k)))
     ids = [p["id"] for p in phases]
     for i in (
         split(args.only)
@@ -499,19 +510,19 @@ def check(
         for n in p.get("needs") or []:
             if n not in ids:
                 report["errors"].append(
-                    f"{p['id']}: needs '{n}', which isn't a phase (commented out?)"
+                    f"{p['id']}: depends on '{n}' (deps), which isn't a stage (commented out?)"
                 )
             elif ids.index(n) > ids.index(p["id"]):
                 report["errors"].append(
-                    f"{p['id']}: needs '{n}', which comes later in workflow.yaml"
+                    f"{p['id']}: depends on '{n}' (deps), which comes later in the workflow file"
                 )
             elif n in commented:
                 report["warnings"].append(
-                    f"{p['id']}: needs '{n}' (commented out), so its outputs must exist"
+                    f"{p['id']}: depends on '{n}' (deps; commented out), so its outputs must exist"
                 )
             elif n not in sel_ids:
                 report["warnings"].append(
-                    f"{p['id']}: needs '{n}' (not selected), so its outputs must exist"
+                    f"{p['id']}: depends on '{n}' (deps; not selected), so its outputs must exist"
                 )
         check_notebook(nb, d, report, seen=set())
     ## figures: the figs_path's panels by the plots of the version (plots.yaml)
@@ -1419,6 +1430,10 @@ def run_workflow(argv: list | None = None):
     """
     global ROOT
     ROOT = Path.cwd().resolve()
+    ## roux's deprecated workflow keys (DVC's terms: roux.workflow.dvc), shown once each
+    warnings.filterwarnings(
+        "default", category=DeprecationWarning, module=r"roux\.workflow"
+    )
     ap = argparse.ArgumentParser(
         prog="roux run-workflow",
         description=__doc__,
