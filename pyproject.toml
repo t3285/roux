@@ -71,6 +71,7 @@ workflow = [
     "gitpython",
     "psutil", # the parallel tasks of a phase (run-workflow)
     "pymupdf", # the figures' assets (run-workflow --figs, --assets)
+    "dvc>=3.67.1",
 ]
 all = [
     "roux[data,stat,viz,fast,workflow]",

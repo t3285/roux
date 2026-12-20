@@ -1,0 +1,50 @@
+## The workflow, in DVC's format: `dvc repro` runs it, and so does `roux run-workflow` (with either engine).
+## One stage per phase: its `run.ipynb`, run by papermill from the phase's folder (as roux's own engine does), runs
+## the phase's steps with roux `run_tasks`. The phase's params: the stage's `vars` (scalars), passed with `-p`; a
+## changed value reruns only that stage. roux's own settings: `vars` `roux` (top level) and `meta.roux` (per phase).
+vars:
+  - roux:
+      kernel: python3
+      logs_dir: outputs/logs        # the executed copies of the phase notebooks (not declared: shared by the stages)
+      plots_path: outputs/plots.yaml
+      plots_roots: [outputs]
+
+stages:
+  phase_ill1:
+    vars:
+      - params: {scale: 1.0, threshold: 20}
+    cmd: >-
+      mkdir -p ${roux.logs_dir} &&
+      papermill --no-progress-bar --cwd phase_ill1 -k ${roux.kernel}
+      -p scale ${params.scale} -p threshold ${params.threshold}
+      phase_ill1/run.ipynb ${roux.logs_dir}/phase_ill1.ipynb
+    deps:
+      - phase_ill1
+      - data/ill1
+    outs:
+      - outputs/ill1
+    meta:
+      roux: {}
+
+  phase_ill2:
+    vars:
+      - params: {bins: 5}
+    cmd: >-
+      mkdir -p ${roux.logs_dir} &&
+      papermill --no-progress-bar --cwd phase_ill2 -k ${roux.kernel}
+      -p bins ${params.bins}
+      phase_ill2/run.ipynb ${roux.logs_dir}/phase_ill2.ipynb
+    deps:
+      - phase_ill2
+      - data/ill2
+    outs:
+      - outputs/ill2
+    meta:
+      roux: {}
+
+## `dvc metrics show`: the steps' stats
+metrics:
+  - outputs/ill1/scatter.stats.yaml
+  - outputs/ill1/summary.stats.yaml
+  - outputs/ill2/hist.stats.yaml
+  - outputs/ill2/cumsum.stats.yaml

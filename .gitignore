@@ -8,6 +8,8 @@ venv
 htmlcov
 .coverage
 *.sh
+## the steps of the example workflow
+!examples/inputs/synthesis/**/*.sh
 # *.ipynb
 *.pyc
 *.ipynb_checkpoints
@@ -76,3 +78,4 @@ examples/*.tar.gz
 .claude/workflows
 .claude
 .claude/
+.backlog
