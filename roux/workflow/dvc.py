@@ -452,7 +452,11 @@ def to_dvc_dict(
 
 
 def to_dvc(
-    workflow_path: Path, deps: list = None, outs: list = None, dry: bool = False
+    workflow_path: Path,
+    deps: list = None,
+    outs: list = None,
+    dry: bool = False,
+    remove: bool | None = None,
 ) -> Path | str:
     """
     Convert `workflow.yaml` (engine=None) into `dvc.yaml` and `params.yaml` (the phases' params, keyed by stage;
@@ -465,6 +469,8 @@ def to_dvc(
         workflow_path (Path): the `workflow.yaml`.
         deps, outs (list): path templates of the stages (`to_dvc_dict`).
         dry (bool): only return the content of `dvc.yaml` (and of `params.yaml`); nothing written.
+        remove (bool): remove `workflow.yaml` afterwards; None: ask (y/N; a file of the repository is removed only
+            with approval). Kept: `roux run-workflow` stops until one of the two files is removed.
 
     Returns:
         the path of `dvc.yaml` (the content with `dry`).
@@ -519,7 +525,21 @@ def to_dvc(
             + "    analytics = false\n"
         )
         (root / ".dvc/.gitignore").write_text("/config.local\n/tmp\n/cache\n")
-    workflow_path.unlink()
+    if remove is None:
+        remove = (
+            input(
+                f"remove {workflow_path.name} (now dvc.yaml; it stays in git's history)? [y/N] "
+            )
+            .strip()
+            .lower()
+            == "y"
+        )
+    if remove:
+        workflow_path.unlink()
+    else:
+        print(
+            f"kept: {workflow_path.name}; remove it before running the workflow (one workflow file per repository)"
+        )
     if dropped:
         print(f"dropped (commented out in workflow.yaml): {', '.join(dropped)}")
     return out

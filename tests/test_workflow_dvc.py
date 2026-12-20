@@ -190,6 +190,7 @@ def test_to_dvc_example(tmp_path, capsys):
         tmp_path / "workflow.yaml",
         deps=["{dir}", "data/{name}"],
         outs=["outputs/{name}"],
+        remove=True,
     )
     assert (
         "dropped (commented out in workflow.yaml): phase_ill3"
@@ -381,3 +382,17 @@ def test_to_dvc_metrics_plots(tmp_path):
     assert d["metrics"] == ["outputs/a/x.stats.yaml"] and d["plots"] == [
         "outputs/a/x.png"
     ]
+
+
+def test_to_dvc_asks_removal(tmp_path, monkeypatch):
+    """workflow.yaml is removed only with approval (y/N); kept by default."""
+    from roux.workflow.dvc import to_dvc
+
+    for answer, kept in [("", True), ("y", False)]:
+        (tmp_path / "workflow.yaml").write_text("phases:\n- dir: a\n")
+        for f in ["dvc.yaml", "params.yaml"]:
+            if (tmp_path / f).exists():
+                (tmp_path / f).unlink()
+        monkeypatch.setattr("builtins.input", lambda prompt: answer)
+        to_dvc(tmp_path / "workflow.yaml")
+        assert (tmp_path / "workflow.yaml").exists() == kept

@@ -1,3 +1,3 @@
-## made by the runs
+## made by the runs (DVC caches them; `dvc checkout` restores them). dvc.lock is not ignored: it is the record of
+## a run (the hashes of every dep, param and out), committed in a workflow repository; DVC refuses an ignored one.
 outputs/
-dvc.lock

@@ -1551,7 +1551,7 @@ def run_workflow(argv: list | None = None):
     ap.add_argument(
         "--to-dvc",
         action="store_true",
-        help="only convert workflow.yaml into dvc.yaml, then remove workflow.yaml (roux.workflow.dvc.to_dvc)",
+        help="only convert workflow.yaml into dvc.yaml and params.yaml, then remove workflow.yaml (asks y/N; roux.workflow.dvc.to_dvc)",
     )
     ap.add_argument(
         "--deps",
@@ -1763,11 +1763,7 @@ def run_workflow(argv: list | None = None):
             outs=args.outs,
             dry=args.dry,
         )
-        print(
-            out
-            if args.dry
-            else f"written: {out.relative_to(ROOT)} (workflow.yaml removed)"
-        )
+        print(out if args.dry else f"written: {out.relative_to(ROOT)}")
         return
     args.workflow = str(get_workflow_path(args.workflow))
     cfg = read_workflow(Path(args.workflow))
