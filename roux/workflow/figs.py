@@ -57,6 +57,7 @@ logger = logging.getLogger(__name__)
 LABEL_GAP = 0.05  ## in: between a panel's area and its id/title (as the editor's)
 FIT_FLOOR = 0.4  ## the fit to a box: the axes' union at least this fraction of the box (else: a warning)
 PANEL_TITLE_LINE = 1.3  ## the panels' ids and titles: this many text lines above the plots' titles (as the editor's)
+PANEL_ID_COLOR = "gray"  ## the panels' ids (A, B, ...)
 
 
 @contextmanager
@@ -104,6 +105,14 @@ def get_plot_source(plot: str, sources: dict | None = None) -> str:
     if not sources:
         return plot
     return sources.get(Path(plot).with_suffix("").as_posix(), plot)
+
+
+def get_pin_source(plot: str, root: str = ".") -> tuple:
+    """A plot's kind and path for its edit's pin (`get_plot_kind` of its source); its source missing: (None, None)."""
+    try:
+        return get_plot_kind(plot, root)
+    except FileNotFoundError:
+        return None, None
 
 
 def get_plot_kind(plot: str, root: str = ".") -> tuple:
@@ -177,12 +186,19 @@ def add_label(
     ha: str = "left",
     fontsize: float = FONTSIZE,
     name: str | None = None,
+    color: str | None = None,
 ):
     """A text above a point (x, y from the top-left of the page, in the units of `size`), `LABEL_GAP` above it;
-    `name`: its name in the messages (`get_text_collisions`, e.g. `C (title)`)."""
+    `name`: its name in the messages (`get_text_collisions`, e.g. `C (title)`); `color`: None, the default."""
     W, H = size
     t = fig.text(
-        x / W, 1 - (y - LABEL_GAP) / H, text, ha=ha, va="bottom", fontsize=fontsize
+        x / W,
+        1 - (y - LABEL_GAP) / H,
+        text,
+        ha=ha,
+        va="bottom",
+        fontsize=fontsize,
+        color=color,
     )
     t._figs_name = name
     return t
@@ -303,8 +319,15 @@ def plot_panel(
             continue
         if not edit:
             continue
-        if pins is not None:
-            fp = get_fingerprint(p) if kind == "saved" else get_fingerprint_file(p)
+        ## the pin: of the raw plot's source (a review copy's `plot.py` is rewritten by `to_review`: another
+        ## fingerprint); drawn from its review copy (`sources`) and its source not at hand: not checked
+        fp_kind, fp_path = (kind, p) if not sources else get_pin_source(plot, root)
+        if pins is not None and fp_path is not None:
+            fp = (
+                get_fingerprint(fp_path)
+                if fp_kind == "saved"
+                else get_fingerprint_file(fp_path)
+            )
             if key not in pins:
                 pins[key] = fp
             elif str(pins[key]) != fp:
@@ -490,7 +513,16 @@ def to_figure(
             x0 = min(r[0] for _, r in prs)
             x1 = max(r[0] + r[2] for _, r in prs)
             y = min(r[1] for _, r in prs) - fontsize / 72 * PANEL_TITLE_LINE
-            add_label(fig, x0, y, size, panel, fontsize=fontsize, name=f"{panel} (id)")
+            add_label(
+                fig,
+                x0,
+                y,
+                size,
+                panel,
+                fontsize=fontsize,
+                name=f"{panel} (id)",
+                color=PANEL_ID_COLOR,
+            )
             title = defaults.get("ptitles", {}).get(panel)
             if title:
                 add_label(
@@ -677,9 +709,13 @@ def plot_asset(ax, path: str, dpi: int = 300):
     import pymupdf
 
     pix = pymupdf.open(path)[0].get_pixmap(dpi=dpi, alpha=True)
-    im = ax.imshow(
-        np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-    )
+    a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    ## pymupdf's colours are premultiplied by alpha, imshow takes straight alpha: un-premultiplied (else the
+    ## antialiased edges darken, e.g. a gray frame around a white area); the transparent pixels white
+    rgb, alpha = a[..., :3].astype(float), a[..., 3:].astype(float)
+    rgb = np.where(alpha > 0, rgb * 255 / np.maximum(alpha, 1), 255)
+    a = np.concatenate([rgb.round().clip(0, 255), alpha], axis=-1).astype(np.uint8)
+    im = ax.imshow(a)
     ax.set_axis_off()
     im._figs_asset = path
     return ax

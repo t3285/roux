@@ -11,7 +11,7 @@ Usage (from the repository root):
     roux run-workflow --go [selection]        # check, then run the selected phases, then the review files
     roux run-workflow --results [--test] [--run-label X]  # only the review files of the panels of that version
     roux run-workflow --go --only nbs_02_ana --variants method_random   # + a step run variant
-    roux run-workflow --figs [1,S2] [--validate] [--force-layout] [--from-review]   # only the figures (all those of the layout config; --from-review: the plots from results/<version>/plots)
+    roux run-workflow --figs [1,S2] [--validate] [--force-layout] [--from-review]   # only the figures (all those of the layout config; --from-review: the plots from results/<version>/plots); then the editor (as --figs-editor)
     roux run-workflow --go --figs [selection]             # as --go, then the figures
     roux run-workflow --backup [FOLDER] [--test] [--run-label X]   # only processed/<version> -> processed/<yyyymmdd>_<version>.tar.gz
     roux run-workflow --index [--test] [--run-label X]    # only the indices of the version's folders -> .trees/<root>.txt
@@ -1386,6 +1386,36 @@ def exit_figs_failed(failed: list) -> None:
         )
 
 
+def to_figs_editor(
+    cfg: dict, layout: str | None = None, html: str | None = None
+) -> str:
+    """The figures' layout editor (`--figs-editor`; also after `--figs`, so that the page has the current layout):
+    the template `figs_editor_template` of `cfg` filled from the figs layout config (`layout`; default
+    `figs_layout_path`) into `html` (default `figs_layout.HTML_PATH`). Returns its path."""
+    from roux.workflow.figs_layout import HTML_PATH, to_layout_html_file
+    from roux.workflow.pub import read_pub_cfg, read_review_cfg
+
+    ## the default titles: the labels of the figs_path (its `${tag}`: the version of the git tag); the previews:
+    ## the review pngs of that version (as `review` makes them)
+    figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
+    tag = get_version()
+    figs, plots_dir = (
+        (
+            read_pub_cfg(figs_path, tag=tag).get("figs"),
+            read_review_cfg(figs_path, tag)[1] / "plots",
+        )
+        if figs_path.exists()
+        else (None, None)
+    )
+    return to_layout_html_file(
+        ROOT / cfg["figs_editor_template"],
+        layout or cfg.get("figs_layout_path", "to_docs/figs_layout.yaml"),
+        html or HTML_PATH,
+        figs=figs,
+        plots_dir=plots_dir,
+    )
+
+
 def run_workflow(argv: list | None = None):
     """
     Run the notebook workflow laid out in `workflow.yaml` (from the repository root; `roux run-workflow --help`).
@@ -1434,7 +1464,7 @@ def run_workflow(argv: list | None = None):
         const="all",
         help="only the figures (comma-separated ids, e.g. 1,S2; none: all those of `figs_layout_path`) of the version "
         "of the git tag, composed from their panels' plots into `figs_output_path` (the latest only); with --go: the run, "
-        "then the figures",
+        "then the figures; then the figs layout editor (as --figs-editor, if `figs_editor_template`), with the layout used",
     )
     ap.add_argument(
         "--validate",
@@ -1635,36 +1665,11 @@ def run_workflow(argv: list | None = None):
         )
         return
     if args.figs_editor:
-        from roux.workflow.figs_layout import HTML_PATH, to_layout_html_file
-        from roux.workflow.pub import read_pub_cfg
-
         if not cfg.get("figs_editor_template"):
             sys.exit(
                 "error: --figs-editor needs `figs_editor_template` in workflow.yaml"
             )
-
-        ## the default titles: the labels of the figs_path (its `${tag}`: the version of the git tag); the previews:
-        ## the review pngs of that version (as `review` makes them)
-        figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
-        tag = get_version()
-        figs, plots_dir = (
-            (
-                read_pub_cfg(figs_path, tag=tag).get("figs"),
-                read_review_cfg(figs_path, tag)[1] / "plots",
-            )
-            if figs_path.exists()
-            else (None, None)
-        )
-
-        print(
-            to_layout_html_file(
-                ROOT / cfg["figs_editor_template"],
-                args.layout or cfg.get("figs_layout_path", "to_docs/figs_layout.yaml"),
-                args.html or HTML_PATH,
-                figs=figs,
-                plots_dir=plots_dir,
-            )
-        )
+        print(to_figs_editor(cfg, args.layout, args.html))
         return
     if args.assets is not None:
         from roux.workflow.figs_assets import to_assets
@@ -1791,6 +1796,9 @@ def run_workflow(argv: list | None = None):
                 from_review=args.from_review,
             ):
                 print(f"figure ({tag}): {p}")
+            ## the editor with the layout just used (its page embeds the layout config)
+            if cfg.get("figs_editor_template"):
+                print(f"figs editor: {to_figs_editor(cfg)}")
             exit_figs_failed(failed)
         return
     ## the version: its plots (plots.yaml) for the figure report and `--panels`
@@ -1847,6 +1855,9 @@ def run_workflow(argv: list | None = None):
                 from_review=args.from_review,
             ):
                 status(f"figure ({tag}): {p}", end="\n")
+            ## the editor with the layout just used (its page embeds the layout config)
+            if cfg.get("figs_editor_template"):
+                status(f"figs editor: {to_figs_editor(cfg)}", end="\n")
         if args.backup is not None:
             status(
                 f"backup: {to_backup(get_backup_path(tag)).relative_to(ROOT)}", end="\n"
