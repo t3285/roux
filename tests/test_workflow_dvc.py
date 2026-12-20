@@ -145,3 +145,86 @@ def test_select_stage_names(tmp_path):
     assert [p["id"] for p in select(phases, args)] == ["nbs/other"]
     args = Namespace(only=None, skip=None, start="s2", stop=None, panels=None)
     assert [p["id"] for p in select(phases, args)] == ["nbs/other"]
+
+
+WORKFLOW_YAML = """kernel: python3
+logs_dir: outputs/logs
+plots_path: outputs/plots.yaml
+plots_roots: [outputs]
+phases:
+- dir: phase_ill1
+  params: {scale: 1.0, threshold: 20}
+- dir: phase_ill2
+  params: {bins: 5}
+# - dir: phase_ill3
+"""
+
+
+def to_workflow_yaml(path: Path) -> Path:
+    """A copy of the example in the format of roux's own engine (workflow.yaml)."""
+    copy_example(path)
+    (path / "dvc.yaml").unlink()
+    shutil.rmtree(path / ".dvc")
+    (path / ".dvcignore").unlink()
+    (path / "workflow.yaml").write_text(WORKFLOW_YAML)
+    return path
+
+
+def test_to_dvc_example(tmp_path, capsys):
+    """The converter gives the example's dvc.yaml (the format reference) from its workflow.yaml."""
+    from roux.workflow.dvc import read_yaml, to_dvc
+
+    to_workflow_yaml(tmp_path)
+    out = to_dvc(
+        tmp_path / "workflow.yaml",
+        deps=["{dir}", "data/{name}"],
+        outs=["outputs/{name}"],
+    )
+    assert (
+        "dropped (commented out in workflow.yaml): phase_ill3"
+        in capsys.readouterr().out
+    )
+    assert not (tmp_path / "workflow.yaml").exists()
+    assert (tmp_path / ".dvcignore").exists() and "no_scm = True" in (
+        tmp_path / ".dvc/config"
+    ).read_text()
+    d, ref = read_yaml(out), read_yaml(EXAMPLE / "dvc.yaml")
+    assert d["vars"] == ref["vars"] and d["stages"] == ref["stages"]
+    ## no outputs yet: the outs folders as metrics
+    assert d["metrics"] == ["outputs/ill1", "outputs/ill2"]
+
+
+def test_to_dvc_keys(tmp_path):
+    """needs -> deps on the needed stage's outs, skip -> frozen, another notebook (meta.roux), ${tag} -> latest,
+    non-scalar params: an error."""
+    from roux.workflow.dvc import read_dvc, to_dvc
+
+    (tmp_path / "workflow.yaml").write_text(
+        "plots_path: processed/${tag}/plots.yaml\n"
+        "phases:\n- dir: nbs_01\n  figs: [1A]\n"
+        "- dir: nbs_02\n  run: other.ipynb\n  needs: [nbs_01]\n  skip: true\n"
+    )
+    with pytest.warns(DeprecationWarning):
+        text = to_dvc(
+            tmp_path / "workflow.yaml", outs=["processed/${tag}/{name}"], dry=True
+        )
+    assert "processed/latest/plots.yaml" in text and "${tag}" not in text
+    import yaml
+
+    d = yaml.safe_load(text)
+    s1, s2 = d["stages"]["nbs_01"], d["stages"]["nbs_02-other"]
+    assert s1["cmd"] == "roux run-stage nbs_01" and s1["meta"] == {
+        "roux": {"figs": ["1A"]}
+    }
+    assert s2["deps"] == ["nbs_02", "processed/latest/01"] and s2["frozen"]
+    assert s2["meta"]["roux"] == {"run": "other.ipynb", "dir": "nbs_02"}
+    ## read back: the same phases
+    (tmp_path / "dvc.yaml").write_text(text)
+    phases = read_dvc(tmp_path / "dvc.yaml")["phases"]
+    assert [p["id"] for p in phases] == ["nbs_01", "nbs_02/other"]
+    assert phases[1]["needs"] == ["nbs_01"] and phases[1]["skip"]
+    (tmp_path / "workflow.yaml").write_text(
+        "phases:\n- dir: a\n  params: {xs: [1, 2]}\n"
+    )
+    with pytest.raises(AssertionError, match="params must be scalars"):
+        to_dvc(tmp_path / "workflow.yaml", dry=True)

@@ -1,7 +1,8 @@
-## The workflow, in DVC's format: `dvc repro` runs it, and so does `roux run-workflow` (with either engine).
-## One stage per phase: its `run.ipynb`, run by papermill from the phase's folder (as roux's own engine does), runs
-## the phase's steps with roux `run_tasks`. The phase's params: the stage's `vars` (scalars), passed with `-p`; a
-## changed value reruns only that stage. roux's own settings: `vars` `roux` (top level) and `meta.roux` (per phase).
+## The workflow, in DVC's format: `dvc repro` runs it, and so does `roux run-workflow` (either engine).
+## A stage per phase: `roux run-stage` runs its `run.ipynb` (papermill, from the phase's folder) as roux's own engine
+## does, and the notebook runs the phase's steps with roux `run_tasks`. The phase's params: the stage's `vars`
+## (scalars; DVC passes them as `--<param> <value>`); a changed value reruns only that stage.
+## roux's own settings: `vars` `roux` (top level) and `meta.roux` (per stage). Terms: roux.workflow.dvc.
 vars:
   - roux:
       kernel: python3
@@ -13,36 +14,24 @@ stages:
   phase_ill1:
     vars:
       - params: {scale: 1.0, threshold: 20}
-    cmd: >-
-      mkdir -p ${roux.logs_dir} &&
-      papermill --no-progress-bar --cwd phase_ill1 -k ${roux.kernel}
-      -p scale ${params.scale} -p threshold ${params.threshold}
-      phase_ill1/run.ipynb ${roux.logs_dir}/phase_ill1.ipynb
+    cmd: roux run-stage phase_ill1 ${params}
     deps:
       - phase_ill1
       - data/ill1
     outs:
       - outputs/ill1
-    meta:
-      roux: {}
 
   phase_ill2:
     vars:
       - params: {bins: 5}
-    cmd: >-
-      mkdir -p ${roux.logs_dir} &&
-      papermill --no-progress-bar --cwd phase_ill2 -k ${roux.kernel}
-      -p bins ${params.bins}
-      phase_ill2/run.ipynb ${roux.logs_dir}/phase_ill2.ipynb
+    cmd: roux run-stage phase_ill2 ${params}
     deps:
       - phase_ill2
       - data/ill2
     outs:
       - outputs/ill2
-    meta:
-      roux: {}
 
-## `dvc metrics show`: the steps' stats
+## `dvc metrics show`: the steps' stats in the stages' outs
 metrics:
   - outputs/ill1/scatter.stats.yaml
   - outputs/ill1/summary.stats.yaml

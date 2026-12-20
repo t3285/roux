@@ -205,3 +205,180 @@ def read_dvc(path: Path) -> dict:
         p["needs"] = [to_id.get(n, n) for n in p["needs"]]
     cfg["phases"] = order_stages(phases)
     return cfg
+
+
+## the converter: workflow.yaml (engine=None) -> dvc.yaml
+## the keys of a phase of workflow.yaml that go to meta.roux as they are (no DVC equivalent)
+META_KEYS = ("run", "figs", "parallel", "kernel", "variants")
+## the version in roux's paths (`with_tag`): fixed `latest` folders in dvc.yaml (versions: git tags + dvc.lock)
+TAG = "${tag}"
+DVCIGNORE = """## not inputs of the stages: caches and logs that the runs leave in the phase folders (no false "changed")
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*_logs/
+"""
+
+
+def to_latest(value):
+    """roux's `${tag}` (the version in paths) -> `latest`, in a value or the values of a list/dict."""
+    if isinstance(value, str):
+        return value.replace(TAG, "latest")
+    if isinstance(value, list):
+        return [to_latest(v) for v in value]
+    if isinstance(value, dict):
+        return {k: to_latest(v) for k, v in value.items()}
+    return value
+
+
+def get_stage_name(phase: dict) -> str:
+    """The stage of a phase: its folder (`/` -> `-`), with the notebook's stem when it is not `run.ipynb`."""
+    name = phase["dir"].strip("/").replace("/", "-")
+    run = phase.get("run", "run.ipynb")
+    return name if run == "run.ipynb" else f"{name}-{Path(run).stem}"
+
+
+def fill(templates: list, phase: dict) -> list:
+    """Path templates of a phase: `{dir}` (its folder) and `{name}` (the folder without a `phase_`/`nbs_` prefix)."""
+    name = Path(phase["dir"]).name
+    for prefix in ("phase_", "nbs_"):
+        name = name.removeprefix(prefix)
+    return [
+        (to_latest(t).format(dir=phase["dir"].rstrip("/"), name=name))
+        for t in templates or []
+    ]
+
+
+def to_dvc_dict(
+    cfg: dict, deps: list = None, outs: list = None, root: Path = None
+) -> dict:
+    """
+    The content of `dvc.yaml` from a workflow of `read_workflow` (`workflow.yaml`).
+
+    Parameters:
+        cfg (dict): the workflow.
+        deps (list): path templates of each stage's `deps` (default `["{dir}"]`), besides the phase's own `deps`.
+        outs (list): path templates of each stage's `outs` (default none), besides the phase's own `outs`.
+        root (Path): the repository root, to list the stats files (`*.stats.yaml`) in the outs as `metrics`.
+
+    Returns:
+        dict: `vars` (`roux`: the global settings), `stages` and `metrics` (the stages' outs, for `dvc metrics show`).
+    """
+    phases = [p for p in cfg["phases"] if not p.get("commented")]
+    stages, names = {}, {}
+    for p in phases:
+        name = get_stage_name(p)
+        names[p["id"]] = name
+        params = p.get("params") or {}
+        nonscalar = {k: v for k, v in params.items() if isinstance(v, (list, dict))}
+        assert not nonscalar, (
+            f"phase '{p['id']}': params must be scalars (DVC passes them in the stage's cmd); "
+            f"move these to an input file: {sorted(nonscalar)}"
+        )
+        stage = {}
+        if params:
+            stage["vars"] = [{"params": to_latest(params)}]
+        stage["cmd"] = f"roux run-stage {name}" + (" ${params}" if params else "")
+        stage["deps"] = list(
+            dict.fromkeys(fill(deps or ["{dir}"], p) + to_latest(p.get("deps") or []))
+        )
+        stage_outs = list(dict.fromkeys(fill(outs, p) + to_latest(p.get("outs") or [])))
+        if stage_outs:
+            stage["outs"] = stage_outs
+        if p.get("skip"):
+            stage["frozen"] = True
+        meta = {
+            k: p[k]
+            for k in META_KEYS
+            if k in p and not (k == "run" and p[k] == "run.ipynb")
+        }
+        if name != p["dir"]:
+            meta["dir"] = p["dir"]
+        if meta:
+            stage["meta"] = {"roux": to_latest(meta)}
+        stages[name] = stage
+    ## needs -> deps on the needed stages' outs
+    for p in phases:
+        for n in p.get("needs") or []:
+            needed = stages.get(names.get(n, n), {})
+            assert needed.get("outs"), (
+                f"phase '{p['id']}' needs '{n}', which has no outs: give the phases their outs (--outs, or `outs` of a phase)"
+            )
+            s = stages[names[p["id"]]]
+            s["deps"] = list(dict.fromkeys(s["deps"] + needed["outs"]))
+    globals_ = {k: to_latest(v) for k, v in cfg.items() if k != "phases"}
+    d = {"vars": [{"roux": globals_}], "stages": stages}
+    ## the stats files in the outs (those that exist; else the outs folders: DVC then reads every yaml/json in them)
+    metrics = []
+    for o in (o for s in stages.values() for o in s.get("outs") or []):
+        found = (
+            sorted(
+                f.relative_to(root).as_posix()
+                for f in (root / o).glob("**/*.stats.yaml")
+            )
+            if root is not None
+            else []
+        )
+        metrics += found or [o]
+    if metrics:
+        d["metrics"] = metrics
+    return d
+
+
+def to_dvc(
+    workflow_path: Path, deps: list = None, outs: list = None, dry: bool = False
+) -> Path | str:
+    """
+    Convert `workflow.yaml` (engine=None) into `dvc.yaml` next to it (`roux run-workflow --to-dvc`), then remove
+    `workflow.yaml` (one workflow file per repository; it stays in git's history). Also writes `.dvcignore` and, if
+    `.dvc/` is missing, its static config (analytics off; `no_scm` outside a git repository), so that no `dvc init`
+    is needed. Commented-out phases are dropped (listed).
+
+    Parameters:
+        workflow_path (Path): the `workflow.yaml`.
+        deps, outs (list): path templates of the stages (`to_dvc_dict`).
+        dry (bool): only return the content of `dvc.yaml`; nothing written.
+
+    Returns:
+        the path of `dvc.yaml` (the content with `dry`).
+    """
+    import subprocess
+
+    from roux.workflow.phases import read_workflow
+
+    workflow_path = Path(workflow_path)
+    root = workflow_path.parent
+    cfg = read_workflow(workflow_path)
+    dropped = [p["id"] for p in cfg["phases"] if p.get("commented")]
+    text = (
+        "## The workflow, in DVC's format: `dvc repro` runs it, and so does `roux run-workflow` (either engine).\n"
+        "## Converted from workflow.yaml by `roux run-workflow --to-dvc` (roux.workflow.dvc).\n"
+        + yaml.safe_dump(
+            to_dvc_dict(cfg, deps=deps, outs=outs, root=root), sort_keys=False
+        )
+    )
+    if dry:
+        return text
+    out = root / DVC_FILE
+    assert not out.exists(), f"{out} exists already"
+    out.write_text(text)
+    if not (root / ".dvcignore").exists():
+        (root / ".dvcignore").write_text(DVCIGNORE)
+    if not (root / ".dvc").exists():
+        in_git = (
+            subprocess.run(
+                ["git", "-C", str(root), "rev-parse"], capture_output=True
+            ).returncode
+            == 0
+        )
+        (root / ".dvc").mkdir()
+        (root / ".dvc/config").write_text(
+            "[core]\n"
+            + ("" if in_git else "    no_scm = True\n")
+            + "    analytics = false\n"
+        )
+        (root / ".dvc/.gitignore").write_text("/config.local\n/tmp\n/cache\n")
+    workflow_path.unlink()
+    if dropped:
+        print(f"dropped (commented out in workflow.yaml): {', '.join(dropped)}")
+    return out

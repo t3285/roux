@@ -285,6 +285,10 @@ class _Parser(argh.ArghParser):
 
         if sys.argv[1:2] == ["run-workflow"]:
             return run_workflow(sys.argv[2:])
+        if sys.argv[1:2] == ["run-stage"]:
+            from roux.workflow.phases import run_stage
+
+            return run_stage(sys.argv[2:])
         return super().dispatch(*args, **kws)
 
 

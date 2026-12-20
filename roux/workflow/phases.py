@@ -1294,6 +1294,62 @@ def to_bak(label: str, cfg: dict | None = None) -> list:
     return moved
 
 
+def run_dvc(selected: list) -> None:
+    """
+    `--engine dvc`: `dvc repro --single-item <stage>` for each selected phase, in order. Each stage's cmd (`roux
+    run-stage`) runs the phase as roux's own engine does (`run`: the executed notebook in `logs_dir`, the plots in
+    plots.yaml); DVC skips the stages whose deps, params and outs are unchanged. DVC's usage analytics are off.
+    """
+    import os
+    import subprocess
+
+    env = {**os.environ, "DVC_NO_ANALYTICS": "1"}
+    for n, p in enumerate(selected, 1):
+        status(f"[{n}/{len(selected)}] dvc repro {p['stage']}", end="\n")
+        r = subprocess.run(
+            ["dvc", "repro", "--single-item", p["stage"]], cwd=ROOT, env=env
+        )
+        if r.returncode != 0:
+            sys.exit(f"FAILED dvc repro {p['stage']} (exit {r.returncode})")
+    status(f"All {len(selected)} stage(s) done (dvc).", end="\n")
+
+
+def run_stage(argv: list | None = None) -> None:
+    """
+    Run one stage of the workflow file (`roux run-stage <stage> [--<param> <value> ...]`): the cmd of the stages of
+    `dvc.yaml` (`roux run-stage <stage> ${params}`: DVC turns the stage's `params` into `--<param> <value>`; a bool's
+    `--<param>` alone: true). The phase runs as with roux's own engine (`run`), so both engines run the same code.
+    Run from the repository root (DVC runs the cmds from there).
+    """
+    global ROOT
+    ROOT = Path.cwd().resolve()
+    ap = argparse.ArgumentParser(prog="roux run-stage", description=run_stage.__doc__)
+    ap.add_argument("stage")
+    ap.add_argument("--workflow", default=None)
+    args, rest = ap.parse_known_args(argv)
+    params, key = {}, None
+    for a in rest:
+        if a.startswith("--"):
+            key = a[2:]
+            params[key] = True  ## a bool's flag, unless a value follows
+        elif key is not None:
+            params[key] = yaml.safe_load(a)
+            key = None
+        else:
+            sys.exit(
+                f"error: unexpected argument: {a} (params are scalars: --<param> <value>)"
+            )
+    cfg = read_workflow(get_workflow_path(args.workflow))
+    found = [p for p in cfg["phases"] if args.stage in (p.get("stage"), p["id"])]
+    if not found:
+        sys.exit(
+            f"error: stage '{args.stage}' not in the workflow file. Stages: {[p.get('stage', p['id']) for p in cfg['phases']]}"
+        )
+    p = {**found[0], "params": {**(found[0].get("params") or {}), **params}}
+    set_kernels(cfg)
+    run(cfg, [p], get_version())
+
+
 def run_phase(cfg: dict, args) -> None:
     """
     A phase's `run.ipynb` as a test run: `test=True`, `run_label=<label>` -> the outputs in `processed/test_<label>/` (the
@@ -1456,6 +1512,33 @@ def run_workflow(argv: list | None = None):
         "--panels",
         action="append",
         help="the phases that made these panels, e.g. 2B,3C (the version's plots.yaml)",
+    )
+    ap.add_argument(
+        "--engine",
+        choices=["None", "dvc"],
+        default=None,
+        help="with --go: how the phases run: None (roux's own, papermill; the default) or dvc (`dvc repro` of each "
+        "selected stage; needs dvc.yaml); default: `engine` of the workflow file's roux settings, else None",
+    )
+    ap.add_argument(
+        "--to-dvc",
+        action="store_true",
+        help="only convert workflow.yaml into dvc.yaml, then remove workflow.yaml (roux.workflow.dvc.to_dvc)",
+    )
+    ap.add_argument(
+        "--deps",
+        action="append",
+        help="with --to-dvc: a path template of each stage's deps ({dir}, {name}; repeatable; default {dir})",
+    )
+    ap.add_argument(
+        "--outs",
+        action="append",
+        help="with --to-dvc: a path template of each stage's outs ({dir}, {name}; repeatable), e.g. outputs/{name}",
+    )
+    ap.add_argument(
+        "--dry",
+        action="store_true",
+        help="with --to-dvc: print dvc.yaml, write nothing",
     )
     ap.add_argument(
         "--go",
@@ -1643,8 +1726,32 @@ def run_workflow(argv: list | None = None):
     )
     args = ap.parse_args(argv)
 
+    if args.to_dvc:
+        from roux.workflow.dvc import to_dvc
+
+        out = to_dvc(
+            Path(args.workflow or ROOT / "workflow.yaml"),
+            deps=args.deps,
+            outs=args.outs,
+            dry=args.dry,
+        )
+        print(
+            out
+            if args.dry
+            else f"written: {out.relative_to(ROOT)} (workflow.yaml removed)"
+        )
+        return
     args.workflow = str(get_workflow_path(args.workflow))
     cfg = read_workflow(Path(args.workflow))
+    engine = args.engine or str(cfg.get("engine", "None"))
+    if engine == "dvc" and Path(args.workflow).name != "dvc.yaml":
+        sys.exit(
+            "error: --engine dvc needs dvc.yaml (convert: roux run-workflow --to-dvc)."
+        )
+    if engine == "dvc" and args.variants:
+        sys.exit(
+            "error: --variants run with --engine None only, for now (DVC experiments: ROUX-9)."
+        )
     ## without the figs_path file: the phases only (no panels); the figure parts skipped
     figs_path = ROOT / cfg.get("figs_path", "to_pub.cfg")
     figs_rel = figs_path.relative_to(ROOT)
@@ -1856,7 +1963,10 @@ def run_workflow(argv: list | None = None):
     if args.go:
         set_kernels(cfg)
         status(f"run log: {to_runs_log(cfg, tag).relative_to(ROOT)}", end="\n")
-        run(cfg, add_variants(selected, split(args.variants)), tag)
+        if engine == "dvc":
+            run_dvc(selected)
+        else:
+            run(cfg, add_variants(selected, split(args.variants)), tag)
         if not args.no_results:
             out = review(figs_path, tag=tag)
             status(f"review ({tag}): {out.relative_to(ROOT)}/plots/", end="\n")
