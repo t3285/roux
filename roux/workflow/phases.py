@@ -405,9 +405,22 @@ def select(phases: list, args, phases_by_panel: dict = None) -> list:
     phases = [p for p in phases if not p["commented"]]
     ## a stage's name (dvc.yaml) for its phase's id
     to_id = {p["stage"]: p["id"] for p in phases if "stage" in p}
+    ## a matrix stage's name: all its combinations
+    groups = {}
+    for p in phases:
+        if p.get("group"):
+            groups.setdefault(p["group"], []).append(p["id"])
     for k in ("only", "skip"):
         if getattr(args, k):
-            setattr(args, k, [to_id.get(i, i) for i in split(getattr(args, k))])
+            setattr(
+                args,
+                k,
+                [
+                    j
+                    for i in split(getattr(args, k))
+                    for j in groups.get(i, [to_id.get(i, i)])
+                ],
+            )
     for k in ("start", "stop"):
         if getattr(args, k):
             setattr(args, k, to_id.get(getattr(args, k), getattr(args, k)))
@@ -1314,6 +1327,12 @@ def run_dvc(selected: list) -> None:
     status(f"All {len(selected)} stage(s) done (dvc).", end="\n")
 
 
+def variant_keys(argv: list) -> list:
+    """The params after `--variant` (a matrix combination: `--variant ${item}`), whose values label the variant."""
+    i = argv.index("--variant")
+    return [a[2:] for a in argv[i + 1 :] if a.startswith("--")]
+
+
 def run_stage(argv: list | None = None) -> None:
     """
     Run one stage of the workflow file (`roux run-stage <stage> [--<param> <value> ...]`): the cmd of the stages of
@@ -1345,7 +1364,16 @@ def run_stage(argv: list | None = None) -> None:
         sys.exit(
             f"error: stage '{args.stage}' not in the workflow file. Stages: {[p.get('stage', p['id']) for p in cfg['phases']]}"
         )
-    p = {**found[0], "params": {**(found[0].get("params") or {}), **params}}
+    ## `--variant`: a run variant (a matrix stage's combination): its label from the other params given
+    variant = params.pop("variant", None)
+    if variant:
+        ## a matrix stage's combination: only the params of its cmd (its own stage's and the combination's)
+        params["run_variant_label"] = get_variant_label(
+            {k: v for k, v in params.items() if k in variant_keys(rest)}
+        )
+        p = {**found[0], "params": params}
+    else:
+        p = {**found[0], "params": {**(found[0].get("params") or {}), **params}}
     set_kernels(cfg)
     run(cfg, [p], get_version())
 

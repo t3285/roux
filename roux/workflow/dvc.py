@@ -36,13 +36,17 @@ The equivalents of roux's own engine (engine=None, `workflow.yaml`) in DVC (the 
   stage. DVC's `params:` (dependencies on keys of a params file) are not used for them.
 - `run` (another notebook than `run.ipynb`), `figs`, `parallel`, `kernel` -> `meta.roux` (roux-only; DVC ignores
   `meta`). `parallel` sizes a phase's tasks to the machine: with plain `dvc repro` the notebook's defaults apply.
-- `variants`, `--variants` (step run variants) -> DVC experiments (`dvc exp run -S`, `dvc exp show/diff`) and `matrix`
-  stages (ROUX-9); roux's own variants: engine=None only.
+- `variants`, `--variants` (step run variants) -> DVC `matrix` stages, for variants kept side by side: a stage per
+  combination (`<stage>@<values>`), cmd `roux run-stage <phase> ${params} --variant ${item}` (`run_variant_label`,
+  e.g. `_bins_3`: the suffix of its outputs' folders), run by `dvc repro` and both engines, compared with
+  `dvc metrics show` and `dvc plots show`; the converter turns `variants` into one when they form a matrix. For trials:
+  DVC experiments (`dvc exp run -S`; ROUX-9, pending: they need the params in a params file). roux's own variants:
+  engine=None only, DeprecationWarning.
 - versions: `processed/${tag}/...` folders -> fixed `{dir}/latest` folders (`outputs/latest`, ...); a version is a git
   tag and the committed `dvc.lock`, restored with `dvc checkout`, compared with `dvc metrics diff`. The review copies
   (`results/<tag>/`, roux `to_review`) stay versioned folders, outside DVC.
-- `plots_path` (plots.yaml: which phase made which plot) -> stays roux's (figure panels); DVC `plots` can declare the
-  charts for `dvc plots diff` (ROUX-9).
+- `plots_path` (plots.yaml: which phase made which plot) -> stays roux's (figure panels); the charts are also DVC
+  `plots` (top level: `dvc plots show`, an html page of the images; `dvc plots diff` across revisions).
 - the steps' stats (`*.stats.yaml`) -> DVC `metrics` (top level: `dvc metrics show/diff`).
 - `logs_dir` (executed notebooks), `runs_log_path` (git state per run) -> roux-only, not declared to DVC (shared by the
   stages); DVC's own record of a run: `dvc.lock`.
@@ -65,6 +69,7 @@ DVC_PARAMS_FILE = "params.yaml"
 DEPRECATED_KEYS = {
     "needs": "`deps` on the needed stage's `outs`",
     "skip": "`frozen: true`",
+    "variants": "`matrix` stages (variants kept side by side) or experiments (`dvc exp run -S`, trials)",
 }
 
 
@@ -144,15 +149,57 @@ def order_stages(phases: list) -> list:
     return out
 
 
+def expand_stages(stages: dict) -> dict:
+    """
+    The stages, with DVC's `matrix` stages expanded as DVC does: `<name>@<key>` per combination of the values
+    (`<key>`: the values joined by `-`), each with `item` (its values; `${item.<k>}` filled in its `deps`/`outs`) and
+    `group` (the matrix stage's name). `foreach` stages: an error (not supported by roux).
+    """
+    from itertools import product
+
+    out = {}
+    for name, stage in stages.items():
+        assert isinstance(stage, dict) and "foreach" not in stage, (
+            f"stage '{name}': foreach stages are not supported by roux (use matrix)"
+        )
+        if "matrix" not in stage:
+            assert "cmd" in stage, f"stage '{name}': a phase needs a `cmd`"
+            out[name] = {**stage, "item": None, "group": None}
+            continue
+        matrix = stage["matrix"]
+        for values in product(*matrix.values()):
+            item = dict(zip(matrix, values))
+            key = "-".join(
+                str(v).lower() if isinstance(v, bool) else str(v) for v in values
+            )
+
+            def sub(x, item=item):
+                for k, v in item.items():
+                    x = x.replace("${item." + k + "}", str(v))
+                return x
+
+            out[f"{name}@{key}"] = {
+                **{k: v for k, v in stage.items() if k != "matrix"},
+                "deps": [sub(x) for x in get_paths(stage.get("deps"))],
+                "outs": [sub(x) for x in get_paths(stage.get("outs"))],
+                "item": item,
+                "group": name,
+            }
+    return out
+
+
 def read_dvc(path: Path) -> dict:
     """
     The workflow of a `dvc.yaml`, in the form of `read_workflow` (the global settings, `phases`).
 
     Each phase also gets `stage` (its stage's name, for `dvc repro`), `needs` (the stages whose `outs` its `deps`
-    use) and `skip` (`frozen`); the phases are in the order of their deps. DVC's `foreach`/`matrix` stages are not
-    phases of roux yet (ROUX-9): an error.
+    use) and `skip` (`frozen`); the phases are in the order of their deps. A `matrix` stage (run variants kept side
+    by side): a phase per combination (`expand_stages`), of the phase of `meta.roux.dir` (its notebook), with the
+    matrix stage's own params and the combination's values as params and `run_variant_label` (e.g. `_bins_3`: the notebook
+    writes the outputs of the steps that vary into folders suffixed with it); id: `<dir><label>`, `group`: the matrix
+    stage's name.
     """
-    from roux.workflow.phases import get_phase_id
+    from roux.workflow.phases import get_phase_id, get_variant_label
 
     path = Path(path)
     d = read_yaml(path)
@@ -166,17 +213,23 @@ def read_dvc(path: Path) -> dict:
     assert "phases" not in cfg, (
         f"{path}: the phases are the stages, not `phases` in vars.roux"
     )
-    stages = d.get("stages") or {}
-    outs = {name: get_paths((s or {}).get("outs")) for name, s in stages.items()}
+    stages = expand_stages(d.get("stages") or {})
+    outs = {name: get_paths(s.get("outs")) for name, s in stages.items()}
+    own_params = {
+        name: (read_vars(s.get("vars"), base).get("params")) or {}
+        for name, s in stages.items()
+    }
     phases = []
     for name, stage in stages.items():
-        assert isinstance(stage, dict) and "cmd" in stage, (
-            f"{path}: stage '{name}': a phase needs a `cmd` (foreach/matrix stages are not supported by roux yet)"
-        )
         p = dict((stage.get("meta") or {}).get("roux") or {})
-        p.setdefault("dir", name)
+        p.setdefault("dir", stage["group"] or name)
         warn_deprecated(p, f"{path.name} (meta.roux)")
-        params = (read_vars(stage.get("vars"), base).get("params")) or {}
+        params = own_params[name]
+        if stage["item"] is not None:
+            ## a variant: the matrix stage's own params (all visible to DVC in its cmd), then the combination's
+            label = get_variant_label(stage["item"])
+            params = {**params, **stage["item"], "run_variant_label": label}
+            p["variant"], p["group"] = label, stage["group"]
         if params:
             p["params"] = {**params, **(p.get("params") or {})}
         p.setdefault("run", "run.ipynb")
@@ -194,7 +247,7 @@ def read_dvc(path: Path) -> dict:
             p["skip"] = True
         p["stage"] = name
         p["commented"] = False
-        p["id"] = get_phase_id(p)
+        p["id"] = get_phase_id(p) + p.get("variant", "")
         phases.append(p)
     ids = [p["id"] for p in phases]
     dups = {i for i in ids if ids.count(i) > 1}
@@ -249,6 +302,21 @@ def fill(templates: list, phase: dict) -> list:
     ]
 
 
+def to_matrix(variants: list) -> dict | None:
+    """roux's `variants` of a phase (a list of params) as a DVC `matrix` (`{param: [values]}`), when their
+    combinations are exactly the matrix's (e.g. one param); else None (kept in `meta.roux`, roux's own variants)."""
+    from itertools import product
+
+    if not variants or not all(isinstance(v, dict) for v in variants):
+        return None
+    keys = list(variants[0])
+    if any(list(v) != keys for v in variants):
+        return None
+    matrix = {k: list(dict.fromkeys(v[k] for v in variants)) for k in keys}
+    combos = {tuple(c) for c in product(*matrix.values())}
+    return matrix if combos == {tuple(v[k] for k in keys) for v in variants} else None
+
+
 def to_dvc_dict(
     cfg: dict, deps: list = None, outs: list = None, root: Path = None
 ) -> dict:
@@ -294,9 +362,35 @@ def to_dvc_dict(
         }
         if name != p["dir"]:
             meta["dir"] = p["dir"]
+        matrix = to_matrix(p.get("variants"))
+        if matrix:
+            meta.pop("variants")
         if meta:
             stage["meta"] = {"roux": to_latest(meta)}
         stages[name] = stage
+        if matrix:
+            ## roux's variants -> a matrix stage: a stage per combination, its outs suffixed with the run variant label
+            label = "".join(f"_{k}_${{item.{k}}}" for k in matrix)
+            ## the phase's params copied: the variants' cmd carries all of them (DVC reruns them on a change)
+            stages[f"{name}_variants"] = {
+                "matrix": matrix,
+                **({"vars": stage["vars"]} if params else {}),
+                "cmd": f"roux run-stage {name}"
+                + (" ${params}" if params else "")
+                + " --variant ${item}",
+                "deps": stage["deps"],
+                **({"outs": [o + label for o in stage_outs]} if stage_outs else {}),
+                "meta": {
+                    "roux": {
+                        "dir": p["dir"],
+                        **(
+                            {"run": p["run"]}
+                            if p.get("run", "run.ipynb") != "run.ipynb"
+                            else {}
+                        ),
+                    }
+                },
+            }
     ## needs -> deps on the needed stages' outs
     for p in phases:
         for n in p.get("needs") or []:
@@ -310,7 +404,8 @@ def to_dvc_dict(
     d = {"vars": [{"roux": globals_}], "stages": stages}
     ## the stats files in the outs (those that exist; else the outs folders: DVC then reads every yaml/json in them)
     metrics = []
-    for o in (o for s in stages.values() for o in s.get("outs") or []):
+    all_outs = [o for s in expand_stages(stages).values() for o in s.get("outs") or []]
+    for o in all_outs:
         found = (
             sorted(
                 f.relative_to(root).as_posix()
@@ -322,6 +417,15 @@ def to_dvc_dict(
         metrics += found or [o]
     if metrics:
         d["metrics"] = metrics
+    ## the charts (pngs) that exist in the outs, as DVC plots (`dvc plots show/diff`)
+    plots = sorted(
+        f.relative_to(root).as_posix()
+        for o in all_outs
+        for f in ((root / o).glob("**/*.png") if root is not None else [])
+        if not any(part.endswith("_logs") for part in f.parts)
+    )
+    if plots:
+        d["plots"] = plots
     return d
 
 

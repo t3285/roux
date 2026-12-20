@@ -26,8 +26,17 @@ def test_read_dvc():
 
     cfg = read_dvc(EXAMPLE / "dvc.yaml")
     assert cfg["kernel"] == "python3" and cfg["logs_dir"] == "outputs/logs"
-    assert [p["id"] for p in cfg["phases"]] == ["phase_ill1", "phase_ill2"]
-    p1, p2 = cfg["phases"]
+    assert [p["id"] for p in cfg["phases"]] == [
+        "phase_ill1",
+        "phase_ill2",
+        "phase_ill2_bins_3",
+        "phase_ill2_bins_8",
+    ]
+    p1, p2, v3, _ = cfg["phases"]
+    ## a matrix stage's combination: a run variant of its phase
+    assert v3["dir"] == "phase_ill2" and v3["stage"] == "phase_ill2_variants@3"
+    assert v3["params"] == {"bins": 3, "run_variant_label": "_bins_3"}
+    assert v3["group"] == "phase_ill2_variants"
     assert p1["params"] == {"scale": 1.0, "threshold": 20} and p2["params"] == {
         "bins": 5
     }
@@ -49,7 +58,7 @@ def test_read_dvc_meta(tmp_path):
     (tmp_path / "dvc.yaml").write_text(
         "stages:\n  s1:\n    foreach: [a]\n    do: {cmd: x}\n"
     )
-    with pytest.raises(AssertionError, match="foreach/matrix"):
+    with pytest.raises(AssertionError, match="foreach stages are not supported"):
         read_dvc(tmp_path / "dvc.yaml")
 
 
@@ -156,6 +165,7 @@ phases:
   params: {scale: 1.0, threshold: 20}
 - dir: phase_ill2
   params: {bins: 5}
+  variants: [{bins: 3}, {bins: 8}]
 # - dir: phase_ill3
 """
 
@@ -191,7 +201,12 @@ def test_to_dvc_example(tmp_path, capsys):
     d, ref = read_yaml(out), read_yaml(EXAMPLE / "dvc.yaml")
     assert d["vars"] == ref["vars"] and d["stages"] == ref["stages"]
     ## no outputs yet: the outs folders as metrics
-    assert d["metrics"] == ["outputs/ill1", "outputs/ill2"]
+    assert d["metrics"] == [
+        "outputs/ill1",
+        "outputs/ill2",
+        "outputs/ill2_bins_3",
+        "outputs/ill2_bins_8",
+    ]
 
 
 def test_to_dvc_keys(tmp_path):
@@ -228,3 +243,139 @@ def test_to_dvc_keys(tmp_path):
     )
     with pytest.raises(AssertionError, match="params must be scalars"):
         to_dvc(tmp_path / "workflow.yaml", dry=True)
+
+
+## the three modes on the example: plain `dvc repro`, roux with --engine dvc and roux's own engine (engine=None)
+def dvc(*args, cwd):
+    """Run the dvc CLI of this environment (analytics off); returns its output."""
+    import os
+    import subprocess
+    import sys
+
+    bin_dir = str(Path(sys.executable).parent)
+    env = {
+        **os.environ,
+        "DVC_NO_ANALYTICS": "1",
+        "PATH": bin_dir + os.pathsep + os.environ.get("PATH", ""),
+    }
+    r = subprocess.run(
+        [f"{bin_dir}/dvc", *args], cwd=cwd, env=env, capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout + r.stderr
+
+
+def read_stats(root: Path) -> dict:
+    return {
+        f.relative_to(root).as_posix(): f.read_text()
+        for f in sorted((root / "outputs").glob("*/*.stats.yaml"))
+    }
+
+
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory):
+    """The example run in each mode (once for the module's tests)."""
+    import os
+    import sys
+
+    from roux.workflow.phases import run_workflow
+
+    os.environ["PATH"] = (
+        str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
+    )
+    os.environ.pop("ROUX_TAG", None)
+    cwd = Path.cwd()
+    out = {}
+    try:
+        out["dvc"] = copy_example(tmp_path_factory.mktemp("dvc"))
+        dvc("repro", cwd=out["dvc"])
+        for mode, argv in [
+            ("engine_dvc", ["--go", "--engine", "dvc"]),
+            ("engine_none", ["--go"]),
+        ]:
+            out[mode] = copy_example(tmp_path_factory.mktemp(mode))
+            os.chdir(out[mode])
+            run_workflow(argv)
+    finally:
+        os.chdir(cwd)
+    return out
+
+
+def test_modes_same_outputs(runs):
+    """The three modes give the same stats, matrix variants included."""
+    stats = {mode: read_stats(root) for mode, root in runs.items()}
+    assert "outputs/ill2_bins_3/hist.stats.yaml" in stats["dvc"]
+    assert (
+        len(stats["dvc"]) == 8
+    )  ## 2 + 2 steps, and the 2 steps of each of the 2 variants
+    assert stats["dvc"] == stats["engine_dvc"] == stats["engine_none"]
+
+
+def test_dvc_reruns(runs, monkeypatch, capsys):
+    """A second run does nothing; editing one stage's param reruns only that stage; metrics, plots and dag."""
+    from roux.workflow.phases import run_workflow
+
+    root = runs["engine_dvc"]
+    monkeypatch.chdir(root)
+    monkeypatch.delenv("ROUX_TAG", raising=False)
+    run_workflow(["--go", "--engine", "dvc"])
+    assert dvc("status", cwd=root).strip() == "Data and pipelines are up to date."
+    (root / "dvc.yaml").write_text(
+        (root / "dvc.yaml").read_text().replace("{scale: 1.0,", "{scale: 2.0,")
+    )
+    status = dvc("status", cwd=root)
+    assert "phase_ill1:" in status and "phase_ill2" not in status
+    out = dvc("repro", cwd=root)
+    assert (
+        "Running stage 'phase_ill1'" in out and "Running stage 'phase_ill2" not in out
+    )
+    assert "slope: 6.014" in (root / "outputs/ill1/scatter.stats.yaml").read_text()
+    assert "ill2_bins_8/hist.stats.yaml" in dvc("metrics", "show", cwd=root)
+    dvc("plots", "show", "--out", "dvc_plots", cwd=root)
+    assert (root / "dvc_plots/index.html").exists()
+    assert "phase_ill2_variants@3" in dvc("dag", cwd=root)
+
+
+def test_engine_dvc_review(tmp_path, monkeypatch):
+    """--engine dvc: the same steps after the run as engine=None (the review files, --figs), only the run differs."""
+    from roux.workflow import phases
+
+    copy_example(tmp_path)
+    (tmp_path / "to_pub.cfg").write_text("figs: {}\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ROUX_TAG", raising=False)
+    calls = []
+    monkeypatch.setattr(phases, "run_dvc", lambda sel: calls.append(("dvc", len(sel))))
+    monkeypatch.setattr(
+        phases, "run", lambda cfg, sel, tag: calls.append(("none", len(sel)))
+    )
+    monkeypatch.setattr(
+        phases, "review", lambda path, tag: calls.append("review") or tmp_path
+    )
+    for engine in ("dvc", "None"):
+        phases.run_workflow(["--go", "--engine", engine])
+    assert calls == [("dvc", 4), "review", ("none", 4), "review"]
+    with pytest.raises(SystemExit, match="--variants run with --engine None only"):
+        phases.run_workflow(["--go", "--engine", "dvc", "--variants", "x"])
+
+
+def test_to_dvc_metrics_plots(tmp_path):
+    """The existing stats files and charts in the outs: DVC metrics and plots (the logs' files left out)."""
+    from roux.workflow.dvc import to_dvc
+
+    (tmp_path / "workflow.yaml").write_text("phases:\n- dir: phase_a\n")
+    for f in [
+        "outputs/a/x.stats.yaml",
+        "outputs/a/x.png",
+        "outputs/a/x.stats_logs/y.png",
+    ]:
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f).write_text("")
+    import yaml
+
+    d = yaml.safe_load(
+        to_dvc(tmp_path / "workflow.yaml", outs=["outputs/{name}"], dry=True)
+    )
+    assert d["metrics"] == ["outputs/a/x.stats.yaml"] and d["plots"] == [
+        "outputs/a/x.png"
+    ]

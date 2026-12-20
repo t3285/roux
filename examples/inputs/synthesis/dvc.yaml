@@ -31,9 +31,36 @@ stages:
     outs:
       - outputs/ill2
 
+  ## run variants kept side by side (DVC `matrix`): a stage per value, phase_ill2_variants@3 and @8, each writing
+  ## into outputs/ill2_bins_<value> (`--variant`: the notebook's `run_variant_label`, e.g. _bins_3). For trying
+  ## params without keeping them: DVC experiments (`dvc exp run -S`).
+  phase_ill2_variants:
+    matrix:
+      bins: [3, 8]
+    vars:
+      - params: {bins: 5}           # the phase's params (all in the cmd: DVC reruns the variants on a change)
+    cmd: roux run-stage phase_ill2 ${params} --variant ${item}
+    deps:
+      - phase_ill2
+      - data/ill2
+    outs:
+      - outputs/ill2_bins_${item.bins}
+    meta:
+      roux: {dir: phase_ill2}
+
 ## `dvc metrics show`: the steps' stats in the stages' outs
 metrics:
   - outputs/ill1/scatter.stats.yaml
   - outputs/ill1/summary.stats.yaml
   - outputs/ill2/hist.stats.yaml
   - outputs/ill2/cumsum.stats.yaml
+  - outputs/ill2_bins_3/hist.stats.yaml
+  - outputs/ill2_bins_8/hist.stats.yaml
+
+## `dvc plots show` (an html page) and `dvc plots diff` (across revisions and experiments): the steps' charts
+plots:
+  - outputs/ill1/scatter.png
+  - outputs/ill2/hist.png
+  - outputs/ill2/cumsum.png
+  - outputs/ill2_bins_3/hist.png
+  - outputs/ill2_bins_8/hist.png
